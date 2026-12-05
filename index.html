@@ -48,6 +48,7 @@ button.g{background:transparent;color:var(--mu);border:1px solid var(--bd)}
 .sel{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--bd)}
 .sel:first-of-type{border-top:0}
 .hide{display:none}
+.mpfal{background:#dc2626;color:#fff;font-weight:600;padding:2px 10px;border-radius:5px;display:inline-block}
 .ro-hide{display:none !important}
 .mgrid{display:grid;grid-template-columns:minmax(360px,1fr) 1.4fr;gap:14px;align-items:start}.mgrid .card{margin-bottom:0}#pcard{position:sticky;top:10px}
 @media (max-width:1000px){.mgrid{grid-template-columns:1fr}#pcard{position:static}}
@@ -204,6 +205,11 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid 
 </section>
 
 <section id="s4" class="hide">
+<div class="card" id="cmp"><h2>Balance de perfiles: proyecto vs suministro</h2>
+<p class="mu" style="margin-top:0">Sube la lista de perfiles con sus metros de proyecto (Excel); puedes volver a subirla cuando cambie el proyecto. Los metros suministrados se calculan solos con las facturas de más abajo.</p>
+<div id="mpup" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px"><button class="g" onclick="mpPlantilla()">⬇ Plantilla Excel</button><label>Subir o actualizar la lista (Excel)<input type="file" accept=".xlsx,.xls,.csv" onchange="mpRead(this)"></label>
+<form id="mpadd" class="f" style="display:contents" onsubmit="mpAdd(event)"><label>Agregar o corregir un perfil<input id="mpan" placeholder="Ej. IPR 8x4"></label><label>Metros de proyecto<input id="mpam" type="number" step="0.01" min="0"></label><button class="g">Agregar</button></form></div>
+<div id="mpinfo" class="mu" style="margin-bottom:6px"></div><div id="mpprev"></div><div id="mpbal"></div></div>
 <div class="card" id="cmt"><h2>Registrar material recibido</h2>
 <form class="f" onsubmit="addMt(event)">
 <label>No. de factura<input id="mtf" required></label>
@@ -267,7 +273,7 @@ window.APP_CONFIG=window.APP_CONFIG||{
 };
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-<div id="lgov" style="position:fixed;inset:0;z-index:99;background:#0d1f33;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif">
+<div id="lg" style="position:fixed;inset:0;z-index:99;background:#0d1f33;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,sans-serif">
 <form id="lgf" style="background:var(--card,#fff);color:var(--tx,#1c2430);padding:24px;border-radius:12px;width:min(380px,100%);display:grid;gap:12px">
 <h2 style="margin:0">🏗️ Seguimiento de producción</h2>
 <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Correo<input id="lge" type="email" required autocomplete="username"></label>
@@ -282,7 +288,7 @@ window.APP_CONFIG=window.APP_CONFIG||{
 var C=window.APP_CONFIG||{},G=function(i){return document.getElementById(i)},msg=function(t){G("lgm").textContent=t||""},READY=null;
 G("lgf").setAttribute("onsubmit","return false");
 G("lgf").addEventListener("submit",function(e){e.preventDefault();if(!READY){msg("La página no terminó de iniciar. Recarga con Ctrl+F5 y vuelve a intentar.");return}READY()});
-window.addEventListener("error",function(ev){if(G("lgov").style.display!=="none")msg("Error: "+(ev.message||ev.error))});
+window.addEventListener("error",function(ev){if(G("lg").style.display!=="none")msg("Error: "+(ev.message||ev.error))});
 try{
 var SU=String(C.SUPABASE_URL||"").trim(),SK=String(C.SUPABASE_ANON_KEY||"").trim().replace(/^["']|["']$/g,"");var RAWU=SU;SU=SU.replace(/^(https?:\/\/)+/i,"https://");try{var UU=new URL(SU);SU=/\.supabase\.(co|in)$/i.test(UU.hostname)?UU.origin:""}catch(e){SU=""}
 function keyKind(k){if(/^sb_secret_/.test(k))return"secret";if(/^sb_publishable_/.test(k))return"publishable";try{var q=JSON.parse(atob(k.split(".")[1].replace(/-/g,"+").replace(/_/g,"/")));return q.role==="service_role"?"secret":(q.role||"jwt")}catch(e){return"desconocida"}}
@@ -337,7 +343,7 @@ var d=p.data;if(d.activo===false){window.ACCESS={email:u.email,rol:d.rol,modulos
 window.ACCESS={email:u.email,nombre:d.nombre,rol:d.rol,modulos:d.modulos||[],edicion:d.edicion||d.modulos||[]}})})}
 window.claude={use:function(n){return authReady.then(function(){return n=="db"?DBx:n=="assets"?ASx:n=="downloads"?DLx:n=="perfiles"?PFx:n=="rhfiles"?RHFx:null})}};
 /* ---------- inicio de sesión ---------- */
-function enter(){G("lgov").style.display="none";var ld=document.createElement('div');ld.id='ld';ld.textContent='Cargando datos…';ld.style.cssText='position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:50;padding:8px 16px;border-radius:8px;background:#2563eb;color:#fff;font:14px system-ui,sans-serif';document.body.appendChild(ld);setTimeout(ldOff,20000);loadAccess().then(function(){resolveAuth()},function(){resolveAuth()});
+function enter(){G("lg").style.display="none";var ld=document.createElement('div');ld.id='ld';ld.textContent='Cargando datos…';ld.style.cssText='position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:50;padding:8px 16px;border-radius:8px;background:#2563eb;color:#fff;font:14px system-ui,sans-serif';document.body.appendChild(ld);setTimeout(ldOff,20000);loadAccess().then(function(){resolveAuth()},function(){resolveAuth()});
 var b=document.createElement("button");b.textContent="Cerrar sesión";b.style.cssText="position:fixed;right:10px;bottom:10px;z-index:20;padding:6px 10px;border-radius:6px;border:1px solid #888;background:#fff;color:#333;font-size:12px;cursor:pointer;opacity:.85";b.onclick=function(){sb.auth.signOut().then(function(){location.reload()})};document.body.appendChild(b)}
 sb.auth.getSession().then(function(r){if(r.data&&r.data.session)enter()});
 function diag(){var h=SU.replace(/^https:\/\//,""),bad="El servidor «"+h+"» no existe o no responde. Revisa que el proyecto no esté pausado (supabase.com → tu proyecto → Restore) y que la URL de config.js sea exactamente la de Project Settings → API.";
@@ -613,6 +619,7 @@ var tb=s4.getCell(rr,1);tb.value=A.st.map(function(x){return x.n+": "+(x.avg==nu
 if(A.st.some(function(x){return x.avg!=null}))img(s4,chart({title:"Espera promedio por proceso (días) · en rojo el cuello de botella",labels:A.st.map(function(x){return x.n}),series:[{n:"Días",c:"#2563eb",v:A.st.map(function(x){return x.avg||0}),hi:A.st.map(function(x){return x.n==A.bn})}],unit:"días"}),0,rr);
 var s6=wb.addWorksheet("Material");put(s6,1,["Fecha de llegada","Factura","Proveedor","Perfil","Piezas","Largo (m)","Ancho (mm)","Kg/m","Kg facturados"],MT().slice().sort(function(a,b){return String(a.fe).localeCompare(String(b.fe))}).map(function(x){return[x.fe,x.fac,x.prov,x.perfil,x.pz==null?"-":x.pz,x.lg,x.an==null?"-":x.an,x.kgm,x.kgf]}));
 [1,2,3,4,5,6,7,8,9].forEach(function(i){s6.getColumn(i).width=i==3||i==4?22:15});var tm=0;MT().forEach(function(x){tm+=x.kgf});s6.getCell(MT().length+3,8).value="TOTAL";s6.getCell(MT().length+3,8).font={bold:true};s6.getCell(MT().length+3,9).value=Math.round(tm*100)/100;
+var s8=wb.addWorksheet("Perfiles"),md=mpData();put(s8,1,["Perfil","Metros de proyecto","Metros suministrados","Sobrantes","Faltantes"],md.map(function(o){return[o.n,o.inList?o.p:"-",Math.round(o.s*100)/100,o.d>0?o.d:"",o.d<0?o.d:""]}));[1,2,3,4,5].forEach(function(i){s8.getColumn(i).width=i==1?30:22});md.forEach(function(o,i){if(o.d<0){var c=s8.getCell(i+2,5);c.fill={type:"pattern",pattern:"solid",fgColor:{argb:"FFDC2626"}};c.font={bold:true,color:{argb:"FFFFFFFF"}}}});
 if(can("fin")){var s7=wb.addWorksheet("Finanzas"),fx=FN().slice().sort(function(a,b){return String(a.fe).localeCompare(String(b.fe))}),tmt=0,tin=0;fx.forEach(function(x){if(x.tipo=="material")tmt+=x.monto;else tin+=x.monto});
 var qq=PRC(CUR),pfab=qq.pfab,pmon=qq.pmon,kmon=qq.kmon,kT=0;PZ().forEach(function(p){if(done4(p))kT+=p.kg});var km2=0;PZ().forEach(function(p){if(p.mo)km2+=p.kg});if(km2>0)kmon=km2;
 var nr=put(s7,1,["Fecha","Tipo","Concepto","Proveedor / cliente","Documento","Monto ($)"],fx.map(function(x){return[x.fe,TIPOS[x.tipo]||x.tipo,x.concepto,x.prov||"-",x.doc||"-",x.monto]}));
@@ -669,9 +676,9 @@ if(otros.length){var ok_=0;otros.forEach(function(k){ok_+=TT[k]});tipos.push({n:
 var totT=0;tipos.forEach(function(t){totT+=t.kg});var leyenda='<div style="display:flex;flex-wrap:wrap;gap:8px 18px;margin:12px 0 0">'+tipos.map(function(t){return'<span style="display:inline-flex;align-items:center;gap:6px"><i style="display:inline-block;width:13px;height:13px;border-radius:3px;background:'+t.c+'"></i><b>'+esc(t.n)+'</b><span class="mu">'+Math.round(t.kg).toLocaleString("es-MX")+' kg · '+(totT?Math.round(t.kg/totT*100):0)+'%</span></span>'}).join("")+'</div>';
 g.innerHTML=genSvg(ws,META,tipos,cb);var cur=ws[ws.length-1],l4=ws.slice(-4),av4=l4.reduce(function(a,w){return a+w.kg},0)/l4.length,ok=ws.filter(function(w){return w.kg>=META}).length,best=Math.max.apply(null,ws.map(function(w){return w.kg})),f=function(v){return Math.round(v).toLocaleString("es-MX")};
 document.getElementById("gst").innerHTML=leyenda+'<div class="kpis" style="margin:10px 0 0"><div class="kpi"><b>'+f(cur.kg)+' kg</b><span>Semana actual ('+Math.round(cur.kg/META*100)+'% de la meta)</span></div><div class="kpi"><b>'+f(av4)+' kg</b><span>Promedio últimas '+l4.length+' sem ('+Math.round(av4/META*100)+'%)</span></div><div class="kpi"><b>'+ok+' de '+ws.length+'</b><span>Semanas con meta cumplida</span></div><div class="kpi"><b>'+f(best)+' kg</b><span>Mejor semana</span></div></div>'+(R.nod?'<p class="mu" style="margin:8px 0 0">'+R.nod+' pieza(s) terminada(s) sin fecha registrada no se cuentan.</p>':"")}
-function mtRender(){var l=document.getElementById("mtlist");if(!l)return;var m=MT().slice().sort(function(a,b){return String(b.fe).localeCompare(String(a.fe))||(b.c-a.c)}),tk=0,tp=0;m.forEach(function(x){tk+=x.kgf;tp+=x.pz||0});
-document.getElementById("mtt").textContent=m.length+" registro(s) · "+tp+" piezas · "+n2(tk)+" kg facturados";
-l.innerHTML=m.length?'<div style="overflow-x:auto"><table><thead><tr><th>Fecha</th><th>Factura</th><th>Proveedor</th><th>Perfil</th><th>Piezas</th><th>Largo (m)</th><th>Ancho (mm)</th><th>Kg/m</th><th>Kg facturados</th><th></th></tr></thead><tbody>'+m.map(function(x){return'<tr><td>'+esc(x.fe)+'</td><td>'+esc(x.fac)+'</td><td>'+esc(x.prov)+'</td><td>'+esc(x.perfil)+'</td><td>'+(x.pz==null?"-":x.pz)+'</td><td>'+n2(x.lg)+'</td><td>'+(x.an==null?"-":n2(x.an))+'</td><td>'+n2(x.kgm)+'</td><td>'+n2(x.kgf)+'</td><td style="white-space:nowrap"><button class="x" style="color:var(--ac)" onclick="edMt(\''+x.id+'\')">✏️</button><button class="x" onclick="delMt(\''+x.id+'\')">✕</button></td></tr>'}).join("")+'</tbody><tfoot><tr><td colspan="4">TOTAL</td><td>'+tp+'</td><td colspan="3"></td><td>'+n2(tk)+'</td><td></td></tr></tfoot></table></div>':'<p class="mu">Aún no hay material registrado en este proyecto.</p>'}
+function mtRender(){var l=document.getElementById("mtlist");if(!l)return;var m=MT().slice().sort(function(a,b){return String(b.fe).localeCompare(String(a.fe))||(b.c-a.c)}),tk=0,tp=0,tmt=0;m.forEach(function(x){tk+=x.kgf;tp+=x.pz||0;tmt+=mtMetros(x)});
+document.getElementById("mtt").textContent=m.length+" registro(s) · "+tp+" piezas · "+n2(tmt)+" m · "+n2(tk)+" kg facturados";
+l.innerHTML=m.length?'<div style="overflow-x:auto"><table><thead><tr><th>Fecha</th><th>Factura</th><th>Proveedor</th><th>Perfil</th><th>Piezas</th><th>Largo (m)</th><th>Metros</th><th>Ancho (mm)</th><th>Kg/m</th><th>Kg facturados</th><th></th></tr></thead><tbody>'+m.map(function(x){return'<tr><td>'+esc(x.fe)+'</td><td>'+esc(x.fac)+'</td><td>'+esc(x.prov)+'</td><td>'+esc(x.perfil)+'</td><td>'+(x.pz==null?"-":x.pz)+'</td><td>'+n2(x.lg)+'</td><td>'+n2(mtMetros(x))+'</td><td>'+(x.an==null?"-":n2(x.an))+'</td><td>'+n2(x.kgm)+'</td><td>'+n2(x.kgf)+'</td><td style="white-space:nowrap"><button class="x" style="color:var(--ac)" onclick="edMt(\''+x.id+'\')">✏️</button><button class="x" onclick="delMt(\''+x.id+'\')">✕</button></td></tr>'}).join("")+'</tbody><tfoot><tr><td colspan="4">TOTAL</td><td>'+tp+'</td><td></td><td>'+n2(tmt)+'</td><td colspan="2"></td><td>'+n2(tk)+'</td><td></td></tr></tfoot></table></div>':'<p class="mu">Aún no hay material registrado en este proyecto.</p>'}
 function addMt(e){e.preventDefault();if(!DB||!CUR){setMsg("Primero crea un proyecto.",true);return}var G=function(i){return document.getElementById(i)};
 var d={pj:CUR,fac:G("mtf").value.trim(),prov:G("mtp").value.trim(),perfil:G("mtq").value.trim(),pz:+G("mtn").value,lg:+G("mtl").value,an:G("mta").value===""?null:+G("mta").value,kgm:+G("mtk").value,kgf:+G("mtg").value,fe:G("mtd").value,c:Date.now()},id=MTE||nid();
 if(MTE){var o=S.mt.filter(function(x){return x.id==id})[0];if(o)d.c=o.c}
@@ -1077,14 +1084,14 @@ function canE(m){var A=window.ACCESS;if(m=="adm")return can("adm");if(m=="rh")re
 function ed(m){if(canE(m))return true;setMsg("Tu cuenta tiene solo lectura en este módulo: no puedes modificar.",true);return false}
 function roBar(){var b=document.getElementById("robar");if(!b)return;var m=VIEW=="home"?null:VIEW.replace("-list","");b.classList.toggle("hide",!(window.ACCESS&&m&&m!="adm"&&can(m)&&!canE(m)))}
 function roApply(){if(!window.ACCESS)return;
-var R=[["prod",["#cnp","#cim","#pjdel","#pjact","#cmt","#s2 form","#remnext","#pfbulk",'#s2 button[onclick^="delEm"]','#list button[onclick^="delPz"]','#list button[onclick^="edAr"]','#list input[data-pf]','#pinfo button[onclick^="PEDIT"]','#s4 button[onclick^="edMt"]','#s4 button[onclick^="delMt"]',"[data-up]",'#app button.x[onclick^="delF"]','#app select[onchange^="setEtapa"]'],['#list input[onchange^="tg("]']],
+var R=[["prod",["#mpup","#mpprev",'#mpbal button[onclick^="mpDel"]',"#cnp","#cim","#pjdel","#pjact","#cmt","#s2 form","#remnext","#pfbulk",'#s2 button[onclick^="delEm"]','#list button[onclick^="delPz"]','#list button[onclick^="edAr"]','#list input[data-pf]','#pinfo button[onclick^="PEDIT"]','#s4 button[onclick^="edMt"]','#s4 button[onclick^="delMt"]',"[data-up]",'#app button.x[onclick^="delF"]','#app select[onchange^="setEtapa"]'],['#list input[onchange^="tg("]']],
 ["mon",['#s6 button[onclick^="monAll"]',"#pcard label",'#pcard button[onclick^="planoDel"]','#pmarks button[onclick^="planoPick"]'],['#mlist input[onchange^="tgm"]']],
 ["fin",["#s5 form","#fbm","#fbi",'#fnlist button[onclick^="edFn"]','#fnlist button[onclick^="delFn"]'],[]],
 ["ins",["#csol","#cins",'#inlist button[onclick^="edIns"]','#inlist button[onclick^="delFn"]','#sollist button[onclick^="delSol"]'],[]],
 ["rh",['#rhbody form','#rhbody button[onclick^="rhNuevo"]','#rhbody button[onclick^="rhEdit"]','#rhbody button[onclick^="rhBaja"]','#rhbody button[onclick^="rhSetDia"]','#rhbody button[onclick^="rhTodos"]','#rhbody button[onclick^="rhDelMov"]','#rhbody button[onclick^="rhDelFile"]'],['#rhbody select[onchange^="rhEstado"]']]];
 R.forEach(function(r){var e=canE(r[0]);r[1].forEach(function(sel){[].forEach.call(document.querySelectorAll(sel),function(el){el.classList.toggle("ro-hide",!e)})});if(!e)r[2].forEach(function(sel){[].forEach.call(document.querySelectorAll(sel),function(el){el.disabled=true})})});
 if(!canE("rh"))[].forEach.call(document.querySelectorAll("#rhbody input[type=file]"),function(el){el.parentNode.classList.add("ro-hide")})}
-function guardInstall(){var G={prod:["addPz","tg","delPz","edAr","svAr","imRead","imGo","addEm","delEm","addMt","edMt","delMt","upAll","delF","cerrarProyecto","delPj","savePj","addPj","pfApply","setEtapa"],mon:["tgm","monAll","planoSubir","planoDel","planoPick"],fin:["savePrecios","addFn","edFn","openFn"],ins:["addIns","edIns","delSol","wSend","wSaveNum"],rh:["rhNuevo","rhEdit","rhGuardar","rhBaja","rhSubir","rhDelFile","rhSetDia","rhTodos","rhGuardarMov","rhEstado","rhDelMov"]};
+function guardInstall(){var G={prod:["mpRead","mpApply","mpAdd","mpDel","addPz","tg","delPz","edAr","svAr","imRead","imGo","addEm","delEm","addMt","edMt","delMt","upAll","delF","cerrarProyecto","delPj","savePj","addPj","pfApply","setEtapa"],mon:["tgm","monAll","planoSubir","planoDel","planoPick"],fin:["savePrecios","addFn","edFn","openFn"],ins:["addIns","edIns","delSol","wSend","wSaveNum"],rh:["rhNuevo","rhEdit","rhGuardar","rhBaja","rhSubir","rhDelFile","rhSetDia","rhTodos","rhGuardarMov","rhEstado","rhDelMov"]};
 Object.keys(G).forEach(function(m){G[m].forEach(function(n){var f=window[n];if(typeof f!="function")return;window[n]=function(){if(!ed(m)){var a=arguments[0];if(a&&a.preventDefault)a.preventDefault();return}return f.apply(this,arguments)}})});
 var dF=window.delFn;window.delFn=function(id){var x=S.fn.filter(function(y){return y.id==id})[0];if(!ed(x&&x.tipo=="insumo"?"ins":"fin"))return;return dF.apply(this,arguments)};
 ["planoUI","rhRender","cons"].forEach(function(n){var f=window[n];window[n]=function(){var r=f.apply(this,arguments);roApply();return r}})}
@@ -1138,6 +1145,53 @@ async function admSave(i){var u=ADML[i],P=await claude.use("perfiles"),G=functio
 ADMOD.forEach(function(m){var v=adm?"e":G(m).value;if(v){ms.push(m);if(v=="e")es.push(m)}});
 try{await P.save(u.user_id,{nombre:G("n").value.trim(),rol:adm?"admin":"usuario",modulos:ms,edicion:es,activo:G("v").checked});setMsg("✓ Accesos guardados para "+u.email,false);ADML=await P.list();admRender()}catch(e){err(e)}}
 guardInstall();
+/* balance de perfiles: metros de proyecto (Excel) vs metros suministrados (facturas) */
+S.mlp=[];var MPIM=null,MPREP=true,MPC={pf:["perfil","perfiles","descripcion","seccion"],m:["metros de proyecto","metros proyecto","metros","metros lineales","metros totales","longitud total","longitud","total metros","ml","m"]};
+function perfKey(s){return String(s==null?"":s).toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/×/g,"X").replace(/[^A-Z0-9]+/g,"")}
+function mtMetros(x){var pz=+x.pz||0,lg=+x.lg||0;if(pz>0&&lg>0)return pz*lg;var k=+x.kgm||0,g=+x.kgf||0;return k>0&&g>0?g/k:0}
+function mpRow(){return S.mlp.filter(function(x){return x.id==CUR})[0]||null}
+function mpData(){var row=mpRow(),map={};((row&&row.items)||[]).forEach(function(i){map[i.k]={k:i.k,n:i.n,p:+i.m||0,s:0,inList:true,nf:0}});
+MT().forEach(function(x){var k=perfKey(x.perfil);if(!k)return;var o=map[k]=map[k]||{k:k,n:x.perfil,p:0,s:0,inList:false,nf:0};o.s+=mtMetros(x);o.nf++});
+return Object.keys(map).map(function(k){var o=map[k];o.d=Math.round((o.s-o.p)*100)/100;return o}).sort(function(a,b){return String(a.n).localeCompare(String(b.n))})}
+function mpBal(){var el=document.getElementById("mpbal");if(!el)return;if(MPIM&&MPIM.proj!=CUR){MPIM=null;mpPrev()}var D=mpData(),tp=0,ts=0,tso=0,tfa=0,row=mpRow(),info=document.getElementById("mpinfo");
+if(info)info.textContent=row&&row.f?"Lista de proyecto cargada desde «"+row.f+"» el "+fmtF(fd(row.u||Date.now()))+" ("+row.items.length+" perfiles).":"Aún no hay lista de perfiles del proyecto: sube el Excel o agrega perfiles a mano.";
+el.innerHTML=D.length?'<div style="overflow-x:auto"><table><thead><tr><th>Perfil</th><th>Metros de proyecto</th><th>Metros suministrados</th><th>Sobrantes</th><th>Faltantes</th><th></th></tr></thead><tbody>'+D.map(function(o){tp+=o.p;ts+=o.s;if(o.d>0)tso+=o.d;else if(o.d<0)tfa+=o.d;
+return'<tr><td style="text-align:left">'+esc(o.n)+(o.inList?"":' <span class="mu" title="Llegó en facturas pero no está en la lista del proyecto">(fuera de la lista)</span>')+'</td><td>'+(o.inList?n2(o.p):"-")+'</td><td title="Suma de '+o.nf+' factura(s)">'+n2(o.s)+'</td><td>'+(o.d>0?n2(o.d):"")+'</td><td>'+(o.d<0?'<span class="mpfal">'+n2(o.d)+'</span>':"")+'</td><td>'+(o.inList?'<button class="x" data-k="'+esc(o.k)+'" onclick="mpDel(this.dataset.k)" title="Quitar de la lista del proyecto">✕</button>':"")+'</td></tr>'}).join("")
++'</tbody><tfoot><tr><td>TOTAL</td><td>'+n2(tp)+'</td><td>'+n2(ts)+'</td><td>'+(tso?n2(tso):"")+'</td><td>'+(tfa?'<span class="mpfal">'+n2(tfa)+'</span>':"")+'</td><td></td></tr></tfoot></table></div><p class="mu" style="margin:6px 0 0">Suministrado = piezas × largo de cada factura registrada. Sobrante = suministrado − proyecto (si es positivo). Faltante = esa diferencia cuando es negativa (fondo rojo).</p>':'<p class="mu">Sin perfiles todavía.</p>'}
+async function mpRead(inp){var f=inp.files&&inp.files[0];inp.value="";if(!f)return;if(!CUR)return;
+try{if(typeof needXl=="function")await needXl()}catch(e){setMsg("No se pudo cargar el lector de Excel. Revisa tu conexión y recarga.",true);return}
+if(!window.XLSX){setMsg("No se pudo cargar el lector de Excel. Revisa tu conexión y recarga.",true);return}
+var fr=new FileReader();fr.onload=function(){try{mpParse(new Uint8Array(fr.result),f.name)}catch(e){setMsg("No se pudo leer el archivo: "+((e&&e.message)||e),true)}};fr.onerror=function(){setMsg("No se pudo abrir el archivo.",true)};fr.readAsArrayBuffer(f)}
+function mpParse(buf,name){var wb=XLSX.read(buf,{type:"array"}),ws=wb.Sheets[wb.SheetNames[0]],a=XLSX.utils.sheet_to_json(ws,{header:1,defval:"",raw:true}),h=-1,ip=-1,im=-1,i;
+for(i=0;i<Math.min(a.length,30)&&h<0;i++){var cp=-1;a[i].forEach(function(c,j){if(cp<0&&MPC.pf.indexOf(nrm(c))>-1)cp=j});if(cp>-1){h=i;ip=cp}}
+if(h<0){setMsg("No encontré la columna PERFIL en la primera hoja del archivo. Usa la plantilla.",true);return}
+a[h].forEach(function(c,j){if(im<0&&j!=ip&&MPC.m.indexOf(nrm(c))>-1)im=j});if(im<0){setMsg("Falta la columna METROS DE PROYECTO. Usa la plantilla.",true);return}
+var map={},order=[],errs=[],dup=0;
+for(i=h+1;i<a.length;i++){var r=a[i],n=String(r[ip]==null?"":r[ip]).trim(),mv=r[im];if(!n&&(mv===""||mv==null))continue;var m=num(mv);
+if(!n){errs.push("Fila "+(i+1)+": falta el perfil");continue}if(isNaN(m)||m<0){errs.push("Fila "+(i+1)+" ("+n+"): metros inválidos");continue}
+var k=perfKey(n);if(!k){errs.push("Fila "+(i+1)+": perfil inválido");continue}if(map[k]){map[k].m+=m;dup++}else{map[k]={k:k,n:n,m:m};order.push(k)}}
+if(!order.length){setMsg("El archivo no tiene perfiles con metros válidos.",true);return}
+MPIM={name:name,proj:CUR,items:order.map(function(k){var o=map[k];o.m=Math.round(o.m*100)/100;return o}),errs:errs,dup:dup};MPREP=true;mpPrev()}
+function mpPrev(){var el=document.getElementById("mpprev");if(!el)return;if(!MPIM){el.innerHTML="";return}var cur=((mpRow()||{}).items)||[],cm={},nk={},tp=0;cur.forEach(function(i){cm[i.k]=i});MPIM.items.forEach(function(i){nk[i.k]=i;tp+=i.m});
+var rows=MPIM.items.map(function(i){var o=cm[i.k],est=!o?'<span style="color:var(--ok)">Nuevo</span>':o.m!=i.m?'<span style="color:#d97706">Cambia (antes '+n2(o.m)+')</span>':'<span class="mu">Igual</span>';return'<tr><td style="text-align:left">'+esc(i.n)+'</td><td>'+n2(i.m)+'</td><td>'+est+'</td></tr>'}).join("");
+var rem=cur.filter(function(i){return!nk[i.k]});rows+=rem.map(function(i){return'<tr><td style="text-align:left">'+esc(i.n)+'</td><td>'+n2(i.m)+'</td><td>'+(MPREP?'<span style="color:var(--er)">Se quita de la lista</span>':'<span class="mu">Se conserva</span>')+'</td></tr>'}).join("");
+el.innerHTML='<div class="card" style="margin:0 0 10px;border-color:var(--ac)"><h3 style="margin:0 0 6px;font-size:15px">Vista previa: '+esc(MPIM.name)+'</h3><p class="mu" style="margin:0 0 8px">'+MPIM.items.length+' perfiles · '+n2(tp)+' m'+(MPIM.dup?' · se sumaron '+MPIM.dup+' fila(s) repetida(s)':"")+(MPIM.errs.length?' · <span style="color:var(--er)">'+MPIM.errs.length+' fila(s) con problemas (no se importan): '+esc(MPIM.errs.slice(0,3).join("; "))+(MPIM.errs.length>3?"…":"")+'</span>':"")+'</p>'
++'<div style="overflow-x:auto;max-height:260px"><table><thead><tr><th>Perfil</th><th>Metros de proyecto</th><th>Cambio</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
++'<label style="flex-direction:row;align-items:center;gap:8px;margin:8px 0;color:var(--tx)"><input type="checkbox" '+(MPREP?"checked ":"")+'onchange="MPREP=this.checked;mpPrev()">Reemplazar toda la lista (quitar los perfiles que ya no vienen en el archivo)</label>'
++'<div style="display:flex;gap:8px"><button onclick="mpApply()">Aplicar lista</button><button class="g" onclick="mpCancel()">Cancelar</button></div></div>'}
+function mpCancel(){MPIM=null;mpPrev()}
+function mpSave(items,fname){var row={id:CUR,items:items,f:fname,u:Date.now()};S.mlp=S.mlp.filter(function(x){return x.id!=CUR}).concat([row]);rhSave("mlp",row);render(true)}
+function mpApply(){if(!MPIM||MPIM.proj!=CUR)return;var cur=((mpRow()||{}).items)||[],items;
+if(MPREP)items=MPIM.items.map(function(i){return{k:i.k,n:i.n,m:i.m}});else{var map={};cur.forEach(function(i){map[i.k]={k:i.k,n:i.n,m:i.m}});MPIM.items.forEach(function(i){map[i.k]={k:i.k,n:i.n,m:i.m}});items=Object.keys(map).map(function(k){return map[k]})}
+var nm_=MPIM.name;MPIM=null;mpPrev();mpSave(items,nm_);setMsg("✓ Lista de perfiles actualizada ("+items.length+" perfiles)",false)}
+function mpAdd(ev){ev.preventDefault();var n=document.getElementById("mpan").value.trim(),m=+document.getElementById("mpam").value,k=perfKey(n);if(!k||isNaN(m)||m<0||document.getElementById("mpam").value===""){setMsg("Escribe el perfil y sus metros de proyecto.",true);return}
+var row=mpRow(),cur=((row&&row.items)||[]).map(function(i){return{k:i.k,n:i.n,m:i.m}}),f=cur.filter(function(i){return i.k==k})[0];if(f){f.m=m;f.n=n}else cur.push({k:k,n:n,m:m});ev.target.reset();mpSave(cur,row&&row.f?row.f:"captura manual");setMsg("✓ Perfil guardado",false)}
+function mpDel(k){if(!sure("mp"+k))return;var row=mpRow();if(!row)return;mpSave(row.items.filter(function(i){return i.k!=k}),row.f)}
+async function mpPlantilla(){try{if(typeof needXl=="function")await needXl()}catch(e){setMsg("No se pudo cargar el lector de Excel. Revisa tu conexión y recarga.",true);return}if(!window.XLSX){setMsg("No se pudo cargar el lector de Excel.",true);return}
+var D=null;try{D=await claude.use("downloads")}catch(e){}if(!D){setMsg("La descarga de archivos no está disponible en esta vista.",true);return}
+var wb=XLSX.utils.book_new(),ws=XLSX.utils.aoa_to_sheet([["PERFIL","METROS DE PROYECTO"],["IPR 8x4",288],["PTR 4x4",120.5],["ANGULO 2x2",96]]);ws["!cols"]=[{wch:28},{wch:22}];XLSX.utils.book_append_sheet(wb,ws,"Perfiles");
+var wi=XLSX.utils.aoa_to_sheet([["Instrucciones"],["Una fila por perfil. Si un perfil se repite, la app suma sus metros."],["Para actualizar el proyecto, vuelve a subir la lista completa: antes de aplicar verás qué perfiles son nuevos, cuáles cambian y cuáles se quitan."],["Los metros suministrados NO se capturan aquí: se calculan solos con las facturas de material (piezas × largo)."]]);wi["!cols"]=[{wch:110}];XLSX.utils.book_append_sheet(wb,wi,"Instrucciones");
+try{var arr=XLSX.write(wb,{type:"array",bookType:"xlsx"});await D.save({filename:"Plantilla_perfiles_proyecto.xlsx",data:new Blob([arr],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"})});setMsg("✓ Plantilla lista",false)}catch(e){if(e&&e.code=="declined")setMsg("Descarga cancelada.",true);else err(e)}}
 /* instalar como app (PWA) */
 var DP=null;
 function isApp(){return(window.matchMedia&&window.matchMedia("(display-mode: standalone)").matches)||navigator.standalone===true}
@@ -1229,7 +1283,7 @@ prev.innerHTML=tbl(av_.filter(function(p){return SEL.indexOf(p.id)>-1}));
 sum.textContent=SEL.length+" piezas seleccionadas · "+n2(kgS)+" kg";
 hist.innerHTML=EM().slice().reverse().map(function(x){var ps=S.pz.filter(function(p){return p.em==x.id}),k=0;ps.forEach(function(p){k+=p.kg});
 return'<div class="pz"><div class="row"><b>'+esc((x.rem?x.rem+" · ":"")+x.ref)+'</b><span class="mu">'+esc(x.fe)+(x.hr?" "+esc(x.hr):"")+' · '+ps.length+' piezas · '+n2(k)+' kg</span></div>'+tbl(ps)+'<div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap"><button onclick="pdfEm(\''+x.id+'\')">⬇ Descargar PDF</button><button class="g" onclick="delEm(\''+x.id+'\')">Deshacer</button></div></div>'}).join("")||'<p class="mu">Aún no hay embarques.</p>';
-gen();genFin();mtRender();fnRender();insRender();solRender();wPjOpts();finChart();pinfoRender();remPrev();monRender();rhRender();cons();fic();roApply()}
+gen();genFin();mtRender();mpBal();fnRender();insRender();solRender();wPjOpts();finChart();pinfoRender();remPrev();monRender();rhRender();cons();fic();roApply()}
 var avail_=document.getElementById("avail");
 function importLoc(){var pm={},em={},a=[],c=Date.now();LOC.pz.forEach(function(p){pm[p.id]=nid()});(LOC.em||[]).forEach(function(x){em[x.id]=nid()});
 LOC.pz.forEach(function(p,i){a.push(DB.doc("pz/"+pm[p.id]).set({pj:CUR,mk:p.mk,el:p.el||"—",n:p.n,t:p.t,ar:p.ar,lg:p.lg,kg:p.kg,f:p.f,pr:p.pr,em:p.em?(em[p.em]||null):null,fs:[],c:c+i}))});
@@ -1246,6 +1300,7 @@ if(PEND){var f0=byId(PEND[0]);PEND=null;if(f0){if(f0.pj){CUR=f0.pj;saveCur()}if(
 DB.collection("pr").onSnapshot(function(q){var ids={};S.pj=q.docs.map(function(d){var x=JSON.parse(JSON.stringify(d.data()||{}));x.id=d.id;ids[d.id]=1;return x});
 var now=Date.now();LPJ=LPJ.filter(function(l){return!ids[l.id]&&now-l.c<8000});LPJ.forEach(function(l){S.pj.push(l)});S.pj.sort(function(a,b){return(a.c||0)-(b.c||0)});S.pj.forEach(function(q){var o=PJO[q.id];if(o){if(now-o.t>8000)delete PJO[q.id];else Object.keys(o.f).forEach(function(k){q[k]=o.f[k]})}});
 GOT.pr=1;if(!S.pj.some(function(x){return x.id==CUR})&&!(S.pz.length&&!GOT.pz))CUR=S.pj.length?S.pj[0].id:null;saveCur();mig();render()},err);
+DB.collection("mlp").onSnapshot(function(q){S.mlp=lcApply("mlp",q.docs.map(function(d){var x=JSON.parse(JSON.stringify(d.data()||{}));x.id=d.id;return x}));render()},err);
 DB.collection("fnp").onSnapshot(function(q){S.fnp=lcApply("fnp",q.docs.map(function(d){var x=JSON.parse(JSON.stringify(d.data()||{}));x.id=d.id;return x}));GOTF=true;fnpMig();render()},err);
 DB.collection("rhp").onSnapshot(function(q){S.rhp=lcApply("rhp",q.docs.map(function(d){var x=JSON.parse(JSON.stringify(d.data()||{}));x.id=d.id;return x}));render()},err);
 DB.collection("rhm").onSnapshot(function(q){S.rhm=lcApply("rhm",q.docs.map(function(d){var x=JSON.parse(JSON.stringify(d.data()||{}));x.id=d.id;return x}));render()},err);
