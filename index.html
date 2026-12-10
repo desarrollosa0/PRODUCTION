@@ -1,3 +1,240 @@
+-- =====================================================================
+--  Seguimiento de producción · preparación de Supabase
+--  Se puede ejecutar varias veces sin problema (también para actualizar).
+--  Supabase → SQL Editor → New query → pega todo → Run
+--
+--  >>> ANTES DE EJECUTAR: busca la línea  v_admin text := '...'  (más abajo)
+--      y cambia el correo por el tuyo (el de la cuenta que será administradora).
+-- =====================================================================
+
+-- 1) Tabla donde la app guarda sus datos (proyectos, piezas, personal, etc.)
+create table if not exists public.docs (
+  path        text primary key,
+  col         text not null,
+  id          text not null,
+  data        jsonb not null default '{}'::jsonb,
+  updated_at  timestamptz not null default now()
+);
+create index if not exists docs_col_idx on public.docs (col);
+alter table public.docs enable row level security;
+
+-- 1b) Configuración interna (guarda el correo del administrador; nadie la ve desde la app)
+create table if not exists public.config_app (clave text primary key, valor text);
+alter table public.config_app enable row level security;
+
+-- 2) Perfiles: qué módulos puede usar cada cuenta
+create table if not exists public.perfiles (
+  user_id  uuid primary key references auth.users (id) on delete cascade,
+  email    text,
+  nombre   text,
+  rol      text not null default 'usuario' check (rol in ('admin', 'usuario')),
+  modulos  text[] not null default '{}',
+  edicion  text[] not null default '{}',
+  activo   boolean not null default true,
+  creado   timestamptz not null default now()
+);
+alter table public.perfiles enable row level security;
+
+-- Instalaciones anteriores: agrega la columna "edicion" (módulos que la cuenta puede MODIFICAR)
+-- y deja a las cuentas actuales con edición en todo lo que ya podían usar.
+do $$ begin
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'perfiles' and column_name = 'edicion') then
+    alter table public.perfiles add column edicion text[] not null default '{}';
+    update public.perfiles set edicion = modulos;
+  end if;
+end $$;
+
+create or replace function public.es_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select p.activo and p.rol = 'admin' from public.perfiles p where p.user_id = auth.uid()), false)
+$$;
+
+create or replace function public.tiene_modulo(m text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select p.activo and (p.rol = 'admin' or m = any (p.modulos)) from public.perfiles p where p.user_id = auth.uid()), false)
+$$;
+
+create or replace function public.tiene_algun_modulo() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select p.activo and (p.rol = 'admin' or coalesce(array_length(p.modulos, 1), 0) > 0) from public.perfiles p where p.user_id = auth.uid()), false)
+$$;
+
+create or replace function public.puede_editar(m text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select p.activo and (p.rol = 'admin' or m = any (p.edicion)) from public.perfiles p where p.user_id = auth.uid()), false)
+$$;
+
+create or replace function public.tiene_algun_edicion() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select p.activo and (p.rol = 'admin' or coalesce(array_length(p.edicion, 1), 0) > 0) from public.perfiles p where p.user_id = auth.uid()), false)
+$$;
+
+-- Qué colección de datos puede leer/escribir cada módulo
+--   prod = Producción · ins = Insumos · fin = Finanzas · mon = Montaje · rh = Recursos Humanos
+create or replace function public.puede(c text, w boolean, d jsonb) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare p public.perfiles%rowtype;
+begin
+  select * into p from public.perfiles where user_id = auth.uid();
+  if not found or not p.activo then return false; end if;
+  if p.rol = 'admin' then return true; end if;
+  -- leer = tener el módulo (lectura o edición) · escribir = tener EDICIÓN en el módulo
+  if c = 'pr' then
+    if w then return p.edicion && array['prod', 'fin', 'mon']; end if;
+    return p.modulos && array['prod', 'fin', 'mon', 'ins'];
+  elsif c = 'pz' then
+    if w then return p.edicion && array['prod', 'mon']; end if;
+    return p.modulos && array['prod', 'fin', 'mon'];
+  elsif c = 'em' then
+    if w then return 'prod' = any (p.edicion); end if;
+    return p.modulos && array['prod', 'fin', 'mon'];
+  elsif c in ('mt', 'mlp') then
+    if w then return 'prod' = any (p.edicion); end if;
+    return 'prod' = any (p.modulos);
+  elsif c = 'fnp' then
+    if w then return 'fin' = any (p.edicion); end if;
+    return 'fin' = any (p.modulos);
+  elsif c = 'fn' then
+    if w then
+      if 'fin' = any (p.edicion) then return true; end if;
+      return 'ins' = any (p.edicion) and coalesce(d ->> 'tipo', '') = 'insumo';
+    end if;
+    if 'fin' = any (p.modulos) then return true; end if;
+    return 'ins' = any (p.modulos) and coalesce(d ->> 'tipo', '') = 'insumo';
+  elsif c in ('sol', 'cfg', 'alm', 'almm') then
+    if w then return 'ins' = any (p.edicion); end if;
+    return 'ins' = any (p.modulos);
+  elsif c = 'dv' then
+    if w then return p.edicion && array['prod', 'mon']; end if;
+    return p.modulos && array['prod', 'mon', 'fin'];
+  elsif c like 'rh%' then
+    if w then return 'rh' = any (p.edicion); end if;
+    return 'rh' = any (p.modulos);
+  end if;
+  return false;
+end
+$$;
+
+-- 3) Reglas de seguridad de la tabla de datos
+drop policy if exists "docs_solo_usuarios" on public.docs;
+drop policy if exists docs_leer on public.docs;
+drop policy if exists docs_crear on public.docs;
+drop policy if exists docs_cambiar on public.docs;
+drop policy if exists docs_borrar on public.docs;
+create policy docs_leer on public.docs for select to authenticated using (public.puede(col, false, data));
+create policy docs_crear on public.docs for insert to authenticated with check (public.puede(col, true, data));
+create policy docs_cambiar on public.docs for update to authenticated using (public.puede(col, true, data)) with check (public.puede(col, true, data));
+create policy docs_borrar on public.docs for delete to authenticated using (public.puede(col, true, data));
+
+-- 4) Reglas de seguridad de los perfiles
+drop policy if exists perfiles_ver on public.perfiles;
+drop policy if exists perfiles_crear on public.perfiles;
+drop policy if exists perfiles_cambiar on public.perfiles;
+drop policy if exists perfiles_borrar on public.perfiles;
+create policy perfiles_ver on public.perfiles for select to authenticated using (user_id = auth.uid() or public.es_admin());
+create policy perfiles_crear on public.perfiles for insert to authenticated with check (public.es_admin());
+create policy perfiles_cambiar on public.perfiles for update to authenticated using (public.es_admin()) with check (public.es_admin());
+create policy perfiles_borrar on public.perfiles for delete to authenticated using (public.es_admin());
+
+-- 5) Cada cuenta nueva que crees en Authentication empieza SIN módulos,
+--    excepto la del administrador (el correo de abajo) o la primera cuenta si aún no hay administrador
+create or replace function public.nuevo_usuario() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare v_adm text; v_es boolean;
+begin
+  select valor into v_adm from public.config_app where clave = 'admin_email';
+  v_es := (v_adm is not null and lower(new.email) = lower(v_adm))
+          or not exists (select 1 from public.perfiles where rol = 'admin');
+  insert into public.perfiles (user_id, email, rol, modulos, edicion)
+  values (new.id, new.email,
+          case when v_es then 'admin' else 'usuario' end,
+          case when v_es then array['prod', 'ins', 'fin', 'mon', 'rh'] else '{}'::text[] end,
+          case when v_es then array['prod', 'ins', 'fin', 'mon', 'rh'] else '{}'::text[] end)
+  on conflict (user_id) do nothing;
+  return new;
+end
+$$;
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.nuevo_usuario();
+
+-- 6) Cuentas que ya existían: conservan acceso a todo menos Recursos Humanos
+insert into public.perfiles (user_id, email, rol, modulos, edicion)
+select id, email, 'usuario', array['prod', 'ins', 'fin', 'mon'], array['prod', 'ins', 'fin', 'mon'] from auth.users
+on conflict (user_id) do nothing;
+
+-- 7) Administrador (CAMBIA EL CORREO por el tuyo).
+--    Si tu cuenta aún no existe, no pasa nada: cuando la crees en Authentication → Users
+--    será administradora automáticamente.
+do $$
+declare v_admin text := 'produccion@a0estructuras.com.mx';
+begin
+  insert into public.config_app (clave, valor) values ('admin_email', v_admin)
+  on conflict (clave) do update set valor = excluded.valor;
+  update public.perfiles
+     set rol = 'admin', modulos = array['prod', 'ins', 'fin', 'mon', 'rh'], edicion = array['prod', 'ins', 'fin', 'mon', 'rh'], activo = true
+   where lower(email) = lower(v_admin);
+  -- Si no quedó ningún administrador, la cuenta más antigua lo será
+  if not exists (select 1 from public.perfiles where rol = 'admin') then
+    update public.perfiles
+       set rol = 'admin', modulos = array['prod', 'ins', 'fin', 'mon', 'rh'], edicion = array['prod', 'ins', 'fin', 'mon', 'rh'], activo = true
+     where user_id = (select id from auth.users order by created_at limit 1);
+  end if;
+end
+$$;
+
+-- 8) Cambios en tiempo real (para ver lo que capturan los demás)
+do $$ begin
+  alter publication supabase_realtime add table public.docs;
+exception when duplicate_object then null; end $$;
+
+-- 9) Carpetas de archivos
+--    files = fotos y planos (direcciones públicas difíciles de adivinar)
+--    rh    = documentos del personal (PRIVADA: solo Recursos Humanos y administradores)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('files', 'files', true, 20971520,
+        array['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'])
+on conflict (id) do update
+  set public = true, file_size_limit = 20971520,
+      allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'];
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('rh', 'rh', false, 15728640,
+        array['image/jpeg', 'image/png', 'image/webp', 'application/pdf'])
+on conflict (id) do update
+  set public = false, file_size_limit = 15728640,
+      allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+
+drop policy if exists "files_subir" on storage.objects;
+drop policy if exists "files_borrar" on storage.objects;
+drop policy if exists "files_actualizar" on storage.objects;
+create policy "files_subir" on storage.objects for insert to authenticated
+  with check (bucket_id = 'files' and public.tiene_algun_edicion());
+create policy "files_borrar" on storage.objects for delete to authenticated
+  using (bucket_id = 'files' and public.tiene_algun_edicion());
+create policy "files_actualizar" on storage.objects for update to authenticated
+  using (bucket_id = 'files' and public.tiene_algun_edicion());
+
+drop policy if exists "rh_ver" on storage.objects;
+drop policy if exists "rh_subir" on storage.objects;
+drop policy if exists "rh_borrar" on storage.objects;
+drop policy if exists "rh_actualizar" on storage.objects;
+create policy "rh_ver" on storage.objects for select to authenticated
+  using (bucket_id = 'rh' and public.tiene_modulo('rh'));
+create policy "rh_subir" on storage.objects for insert to authenticated
+  with check (bucket_id = 'rh' and public.puede_editar('rh'));
+create policy "rh_borrar" on storage.objects for delete to authenticated
+  using (bucket_id = 'rh' and public.puede_editar('rh'));
+create policy "rh_actualizar" on storage.objects for update to authenticated
+  using (bucket_id = 'rh' and public.puede_editar('rh'));
+
+-- 10) Resultado: así quedaron las cuentas
+select email, rol, modulos::text as modulos, edicion::text as edicion, activo::text as activo from public.perfiles
+union all
+select '(Aún no hay cuentas: crea la tuya en Authentication → Users; será administradora automáticamente)', '', '', '', ''
+where not exists (select 1 from public.perfiles)
+order by 1;
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -59,6 +296,13 @@ button.g{background:transparent;color:var(--mu);border:1px solid var(--bd)}
 .cb{background:rgba(127,127,127,.15);padding:8px 10px;border-radius:10px 10px 10px 2px;font-size:14px;line-height:1.35}
 .cb.er{border-left:4px solid #dc2626}.cb.wr{border-left:4px solid #d97706}.cb.ok{border-left:4px solid var(--ok)}
 .ro-hide{display:none !important}
+#plbar{display:none !important}
+body.planmode #plbar{display:flex !important}
+body.planmode #pcard{position:fixed;inset:0;z-index:70;margin:0;border-radius:0;overflow:auto;display:flex;flex-direction:column;padding:10px 12px}
+body.planmode #pview{flex:1;min-height:50vh;max-height:none !important}
+body.planmode #pmarks{max-height:28vh;overflow:auto}
+body.planmode #plist2 .x,body.planmode #pcard .top label{display:none}
+body.planmode #chatb,body.planmode #chat{display:none !important}
 .mgrid{display:grid;grid-template-columns:minmax(360px,1fr) 1.4fr;gap:14px;align-items:start}.mgrid .card{margin-bottom:0}#pcard{position:sticky;top:10px}
 @media (max-width:1000px){.mgrid{grid-template-columns:1fr}#pcard{position:static}}
 a.bl{display:inline-block;padding:8px 12px;border-radius:6px;background:#16a34a;color:#fff;text-decoration:none;font-size:15px}.wrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px}.wrow input,.wrow select{width:auto}
@@ -292,7 +536,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid 
 <div id="dvctl" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end"><label>Motivo de la devolución<input id="dvmot" placeholder="Ej. Corregir barrenos"></label><label style="flex-direction:row;align-items:center;gap:8px;color:var(--tx)"><input type="checkbox" id="dvrst" checked>Reiniciar procesos (vuelven a Armado)</label><button id="dvbtn" onclick="dvDo()">↩ Devolver al taller</button></div>
 <div id="dvlist" style="margin-top:8px"></div></div>
 <div id="mlist"></div></div>
-<div class="card" id="pcard"><div class="top"><h2 style="margin:0">📐 Plano de montaje (PDF)</h2><label style="color:var(--tx)">Subir plano PDF<input type="file" accept="application/pdf,.pdf" onchange="planoSubir(this)"></label></div>
+<div class="card" id="pcard"><div id="plbar" class="row" style="margin-bottom:8px"><b id="plbt">📐 Plano</b><button class="g" onclick="window.close()">✕ Cerrar pestaña</button></div><div class="top"><h2 style="margin:0">📐 Plano de montaje (PDF)</h2><label style="color:var(--tx)">Subir plano PDF<input type="file" accept="application/pdf,.pdf" onchange="planoSubir(this)"></label></div>
 <div id="plist2"></div><div id="pctl" class="hide" style="margin:6px 0"></div><div id="phint"></div>
 <div id="pview" class="hide" style="overflow:auto;max-height:72vh;border:1px solid var(--bd);border-radius:8px;background:#e5e7eb"><div style="position:relative;display:inline-block"><canvas id="pcv" style="display:block"></canvas><canvas id="pov" onclick="planoClick(event)" style="position:absolute;left:0;top:0;cursor:pointer"></canvas></div></div>
 <div id="pmarks"></div></div>
@@ -342,51 +586,107 @@ if(!okCfg||!window.supabase){msg(!okCfg?"Falta configurar o es inválida la SUPA
 window.claude={use:function(){return new Promise(function(){})}};return}
 var sb=window.supabase.createClient(SU,SK,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false,lock:function(n,t,fn){return fn()}}});
 function chk(r){if(r&&r.error)throw new Error(r.error.message||String(r.error));return r}
-/* ---------- base de datos (colecciones tipo Firestore sobre la tabla docs) ---------- */
-var LS={},TM={};
-function fetchAll(c){var out=[],page=0,size=1000;return new Promise(function(res,rej){(function next(){sb.from("docs").select("id,data").eq("col",c).range(page*size,page*size+size-1).then(function(r){if(r.error)return rej(new Error(r.error.message));out=out.concat(r.data);if(r.data.length==size){page++;next()}else res(out)})})()})}
+/* ---------- base de datos (tabla docs) con copia local para trabajar sin internet ---------- */
+var LS={},TM={},ET={},MEM={},LOADED={},PEND={},SIGS={},PENDURL={},FLUSHING=false,FAILS=0,SESS="",JUSTSYNC=false,FORCEOFF=false;
 function ldOff(){var e=document.getElementById('ld');if(e)e.remove()}
-function reload(c){if(!LS[c])return;fetchAll(c).then(function(rows){if(c=='pz'||c=='pr')ldOff();var snap={docs:rows.map(function(x){return{id:x.id,exists:true,data:function(){return x.data}}})};LS[c].forEach(function(l){try{l.cb(snap)}catch(e){console.error(e)}})},function(e){LS[c].forEach(function(l){if(l.eb)l.eb(e)})})}
+function isNet(e){var m=String((e&&e.message)||e||"");return navigator.onLine===false||/failed to fetch|networkerror|network error|load failed|fetch failed|timeout/i.test(m)||(e&&e.name==="TypeError")}
+function isAuth(e){var m=String((e&&e.message)||e||"");return(e&&e.status===401)||/jwt|token|not authenticated|expired/i.test(m)}
+var IDBP=null;
+function idb(){if(IDBP)return IDBP;IDBP=new Promise(function(res,rej){try{var r=indexedDB.open("prod-offline",1);r.onupgradeneeded=function(){var d=r.result;d.createObjectStore("docs");d.createObjectStore("queue",{keyPath:"k"});d.createObjectStore("blobs")};r.onsuccess=function(){res(r.result)};r.onerror=function(){rej(r.error)}}catch(e){rej(e)}});return IDBP}
+function tx(store,mode,fn){return idb().then(function(d){return new Promise(function(res,rej){var t=d.transaction(store,mode),rq=fn(t.objectStore(store));t.oncomplete=function(){res(rq?rq.result:undefined)};t.onerror=function(){rej(t.error)};t.onabort=function(){rej(t.error)}})})}
+function cacheLoad(c){return tx("docs","readonly",function(s){return s.getAll(IDBKeyRange.bound(c+"/",c+"/\uffff"))}).catch(function(){return[]})}
+function cachePut(path,row){return tx("docs","readwrite",function(s){return row?s.put(row,path):s.delete(path)}).catch(function(){})}
+function cacheReplace(c,rows){return idb().then(function(d){return new Promise(function(res){var t=d.transaction("docs","readwrite"),s=t.objectStore("docs");s.delete(IDBKeyRange.bound(c+"/",c+"/\uffff"));rows.forEach(function(x){s.put({id:x.id,data:x.data},c+"/"+x.id)});t.oncomplete=function(){res()};t.onerror=function(){res()};t.onabort=function(){res()}})}).catch(function(){})}
+function sbWarn(t,ms){SESS=t;sbar();if(ms)setTimeout(function(){if(SESS===t){SESS="";sbar()}},ms)}
+function pendN(){return Object.keys(PEND).length}
+function qPut(op){PEND[op.k]=op;sbar();return tx("queue","readwrite",function(s){return s.put(op)}).catch(function(){})}
+function qDel(k){delete PEND[k];sbar();return tx("queue","readwrite",function(s){return s.delete(k)}).catch(function(){})}
+function qLoad(){return tx("queue","readonly",function(s){return s.getAll()}).then(function(a){a.forEach(function(o){PEND[o.k]=o});return a},function(){return[]})}
+function sbar(){var e=document.getElementById("offbar");if(!e){if(!document.body)return;e=document.createElement("div");e.id="offbar";e.style.cssText="position:fixed;left:50%;top:8px;transform:translateX(-50%);z-index:95;max-width:92vw;padding:6px 14px;border-radius:8px;font:13px system-ui,sans-serif;color:#fff;display:none;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.3)";document.body.appendChild(e)}
+var n=pendN(),off=navigator.onLine===false,t="",bg="#2563eb";
+if(SESS){t=SESS;bg=off?"#d97706":"#dc2626"}
+else if(off){t="📴 Sin conexión: trabajas con los datos guardados."+(n?" "+n+" cambio(s) por enviar al reconectar.":"");bg="#d97706"}
+else if(FLUSHING||n){t="🔄 Enviando "+n+" cambio(s) guardado(s) sin conexión…"}
+else if(FAILS){t="⚠️ "+FAILS+" cambio(s) hechos sin conexión no se pudieron guardar (sin permiso o datos inválidos).";bg="#dc2626"}
+else if(JUSTSYNC){t="✓ Sincronizado";bg="#16a34a"}
+e.textContent=t;e.style.background=bg;e.style.display=t?"":"none"}
+function fetchAll(c){var out=[],page=0,size=1000;return new Promise(function(res,rej){(function next(){sb.from("docs").select("id,data").eq("col",c).range(page*size,page*size+size-1).then(function(r){if(r.error)return rej(new Error(r.error.message));out=out.concat(r.data);if(r.data.length==size){page++;next()}else res(out)})})()})}
+function memOf(c){return MEM[c]||(MEM[c]={})}
+function overlay(c){Object.keys(PEND).forEach(function(k){var o=PEND[k];if(o.t==="set"&&o.col===c)memOf(c)[o.id]=o.data;else if(o.t==="del"&&o.path.split("/")[0]===c)delete memOf(c)[o.path.split("/").slice(1).join("/")]})}
+function snapOf(c){var m=memOf(c);return{docs:Object.keys(m).map(function(id){var x=m[id];return{id:id,exists:true,data:function(){return x}}})}}
+function emit(c){if(!LS[c])return;var sn=snapOf(c);LS[c].forEach(function(l){try{l.cb(sn)}catch(e){console.error(e)}})}
+function emitSoon(c){clearTimeout(ET[c]);ET[c]=setTimeout(function(){emit(c)},60)}
+function reload(c){if(!LS[c])return;
+if(!LOADED[c]){LOADED[c]=cacheLoad(c).then(function(rows){var m=memOf(c);rows.forEach(function(x){m[x.id]=x.data});overlay(c);if(rows.length||navigator.onLine===false){emit(c);if(c=='pz'||c=='pr')ldOff()}})}
+LOADED[c].then(function(){if(navigator.onLine===false)return;fetchAll(c).then(function(rows){var m={};rows.forEach(function(x){m[x.id]=x.data});MEM[c]=m;overlay(c);var sig=rows.length+":"+JSON.stringify(rows).length;if(SIGS[c]!==sig){SIGS[c]=sig;cacheReplace(c,rows)}if(c=='pz'||c=='pr')ldOff();emit(c)},function(e){if(isNet(e)||isAuth(e)){emit(c);if(c=='pz'||c=='pr')ldOff();return}LS[c].forEach(function(l){if(l.eb)l.eb(e)})})})}
 function sched(c){clearTimeout(TM[c]);TM[c]=setTimeout(function(){reload(c)},250)}
 var chan=null;
 function ensureChan(){if(chan)return;chan=sb.channel("docs-all").on("postgres_changes",{event:"*",schema:"public",table:"docs"},function(p){var c=(p.new&&p.new.col)||(p.old&&p.old.path&&p.old.path.split("/")[0]);if(c)sched(c)}).subscribe()}
-setInterval(function(){Object.keys(LS).forEach(reload)},60000);
-window.addEventListener("focus",function(){Object.keys(LS).forEach(sched)});
+setInterval(function(){if(navigator.onLine!==false)Object.keys(LS).forEach(reload)},60000);
+window.addEventListener("focus",function(){Object.keys(LS).forEach(sched);flush()});
+function runOp(o){if(o.t==="set")return sb.from("docs").upsert({path:o.path,col:o.col,id:o.id,data:o.data,updated_at:new Date().toISOString()},{onConflict:"path"}).then(chk);
+if(o.t==="del")return sb.from("docs").delete().eq("path",o.path).then(chk);
+if(o.t==="up")return tx("blobs","readonly",function(s){return s.get(o.path)}).then(function(b){if(!b)return;return sb.storage.from(BK).upload(o.path,b,{contentType:o.ct,upsert:true}).then(chk).then(function(){freeBlob(o.path)})});
+if(o.t==="rm")return sb.storage.from(BK).remove([o.path]).then(chk)}
+function flush(){if(FLUSHING||navigator.onLine===false||!pendN())return Promise.resolve();FLUSHING=true;SESS="";sbar();
+var ops=Object.keys(PEND).map(function(k){return PEND[k]}).sort(function(a,b){return(a.t==="up"?0:1)-(b.t==="up"?0:1)}),did=0;
+return ops.reduce(function(p,o){return p.then(function(){if(!PEND[o.k])return;return runOp(o).then(function(){did++;return qDel(o.k)},function(e){if(isNet(e)||isAuth(e))throw{stop:true,e:e};FAILS++;return qDel(o.k)})})},Promise.resolve()).then(function(){FLUSHING=false;if(did&&!FAILS){JUSTSYNC=true;setTimeout(function(){JUSTSYNC=false;sbar()},3500)}sbar();Object.keys(LS).forEach(sched);if(!pendN())refreshAccess()},function(x){FLUSHING=false;if(x&&x.stop&&isAuth(x.e)){sb.auth.refreshSession().then(function(r){if(r.error){SESS="🔑 Tu sesión venció. Cierra sesión y entra de nuevo con internet: tus cambios guardados se conservan y se enviarán.";sbar()}else setTimeout(flush,500)},function(){})}sbar()})}
+function remoteSet(path,c,id,data){var op={k:path,t:"set",path:path,col:c,id:id,data:data};
+if(navigator.onLine===false)return qPut(op).then(function(){return{queued:true}});
+return sb.from("docs").upsert({path:path,col:c,id:id,data:data,updated_at:new Date().toISOString()},{onConflict:"path"}).then(chk).then(function(r){if(PEND[path])qDel(path);return r},function(e){if(isNet(e)||isAuth(e)){return qPut(op).then(function(){setTimeout(flush,5000);return{queued:true}})}throw e})}
+function remoteDel(path){var op={k:path,t:"del",path:path};
+if(navigator.onLine===false)return qPut(op).then(function(){return{queued:true}});
+return sb.from("docs").delete().eq("path",path).then(chk).then(function(r){if(PEND[path])qDel(path);return r},function(e){if(isNet(e)||isAuth(e)){return qPut(op).then(function(){setTimeout(flush,5000);return{queued:true}})}throw e})}
+function localGet(c,id){var v=memOf(c)[id];return(v!==undefined?Promise.resolve(v):tx("docs","readonly",function(s){return s.get(c+"/"+id)}).then(function(r){return r?r.data:undefined},function(){return undefined})).then(function(x){return{id:id,exists:x!==undefined,data:function(){return x}}})}
+window.addEventListener("online",function(){sbar();flush();Object.keys(LS).forEach(sched)});
+window.addEventListener("offline",sbar);
 var DBx={collection:function(c){return{onSnapshot:function(cb,eb){(LS[c]=LS[c]||[]).push({cb:cb,eb:eb});ensureChan();reload(c);return function(){LS[c]=LS[c].filter(function(l){return l.cb!==cb})}}}},
 doc:function(path){var p=path.split("/"),c=p[0],id=p.slice(1).join("/");return{
-set:function(d){return sb.from("docs").upsert({path:path,col:c,id:id,data:d,updated_at:new Date().toISOString()},{onConflict:"path"}).then(chk)},
-get:function(){return sb.from("docs").select("data").eq("path",path).maybeSingle().then(function(r){chk(r);var ex=!!r.data;return{id:id,exists:ex,data:function(){return ex?r.data.data:undefined}}})},
-delete:function(){return sb.from("docs").delete().eq("path",path).then(chk)}}}};
-/* ---------- archivos (fotos y PDF) ---------- */
+set:function(d){var data=JSON.parse(JSON.stringify(d));memOf(c)[id]=data;cachePut(path,{id:id,data:data});emitSoon(c);return remoteSet(path,c,id,data)},
+get:function(){if(PEND[path]){var o=PEND[path];return Promise.resolve({id:id,exists:o.t==="set",data:function(){return o.t==="set"?o.data:undefined}})}
+if(navigator.onLine===false)return localGet(c,id);
+return sb.from("docs").select("data").eq("path",path).maybeSingle().then(function(r){chk(r);var ex=!!r.data;return{id:id,exists:ex,data:function(){return ex?r.data.data:undefined}}}).catch(function(e){if(isNet(e))return localGet(c,id);throw e})},
+delete:function(){delete memOf(c)[id];cachePut(path,null);emitSoon(c);return remoteDel(path)}}}};
+/* ---------- archivos (fotos y PDF); sin internet se guardan y se suben al reconectar ---------- */
 var BK="files";
 function ext(t,n){var m=/\.([A-Za-z0-9]{1,5})$/.exec(n||"");if(m)return m[1].toLowerCase();return({"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","application/pdf":"pdf"})[t]||"bin"}
-window.ASSET_URL=function(id){return sb.storage.from(BK).getPublicUrl(id).data.publicUrl};
+function freeBlob(path){if(PENDURL[path]){try{URL.revokeObjectURL(PENDURL[path])}catch(e){}delete PENDURL[path]}tx("blobs","readwrite",function(s){return s.delete(path)}).catch(function(){})}
+function loadPendUrls(){return qLoad().then(function(a){return Promise.all(a.filter(function(o){return o.t==="up"}).map(function(o){return tx("blobs","readonly",function(s){return s.get(o.path)}).then(function(b){if(b)PENDURL[o.path]=URL.createObjectURL(b)},function(){})}))})}
+window.ASSET_URL=function(id){return PENDURL[id]||sb.storage.from(BK).getPublicUrl(id).data.publicUrl};
 var ASx={upload:function(blob,o){var t=(o&&o.type)||blob.type||"application/octet-stream",path="f/"+Date.now().toString(36)+Math.random().toString(36).slice(2,8)+"."+ext(t,blob.name);
-return sb.storage.from(BK).upload(path,blob,{contentType:t,upsert:false}).then(function(r){chk(r);return{id:path,url:window.ASSET_URL(path),contentType:t}})},
-delete:function(id){return sb.storage.from(BK).remove([id]).then(chk)}};
+var local=function(){return tx("blobs","readwrite",function(s){return s.put(blob,path)}).then(function(){PENDURL[path]=URL.createObjectURL(blob);return qPut({k:"up:"+path,t:"up",path:path,ct:t})}).then(function(){return{id:path,url:window.ASSET_URL(path),contentType:t}})};
+if(navigator.onLine===false)return local();
+return sb.storage.from(BK).upload(path,blob,{contentType:t,upsert:false}).then(chk).then(function(){return{id:path,url:window.ASSET_URL(path),contentType:t}},function(e){if(isNet(e))return local();throw e})},
+delete:function(id){if(PEND["up:"+id]){qDel("up:"+id);freeBlob(id);return Promise.resolve()}var q=function(){return qPut({k:"rm:"+id,t:"rm",path:id})};if(navigator.onLine===false)return q();return sb.storage.from(BK).remove([id]).then(chk).catch(function(e){if(isNet(e))return q();throw e})}};
 /* ---------- descargas ---------- */
 var DLx={save:function(o){return new Promise(function(res){var b=o.data instanceof Blob?o.data:new Blob([o.data]),u=URL.createObjectURL(b),a=document.createElement("a");a.href=u;a.download=o.filename||"archivo";document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(u);a.remove();res({saved:true})},1500)})}};
 /* ---------- cuentas, módulos y archivos privados de Recursos Humanos ---------- */
 var PFx={list:function(){return sb.from("perfiles").select("user_id,email,nombre,rol,modulos,edicion,activo").order("email").then(function(r){if(r.error){return sb.from("perfiles").select("user_id,email,nombre,rol,modulos,activo").order("email").then(function(r2){chk(r2);return r2.data.map(function(u){u.edicion=u.modulos;return u})})}return r.data})},
 save:function(uid,f){return sb.from("perfiles").update(f).eq("user_id",uid).then(chk)}};
-var RHFx={upload:function(blob,emp,o){var t=(o&&o.type)||blob.type||"application/octet-stream",path=emp+"/"+Date.now().toString(36)+Math.random().toString(36).slice(2,8)+"."+ext(t,blob.name);
+var RHFx={upload:function(blob,emp,o){if(navigator.onLine===false)return Promise.reject(new Error("Sin conexión: los documentos del personal solo se pueden subir con internet."));var t=(o&&o.type)||blob.type||"application/octet-stream",path=emp+"/"+Date.now().toString(36)+Math.random().toString(36).slice(2,8)+"."+ext(t,blob.name);
 return sb.storage.from("rh").upload(path,blob,{contentType:t,upsert:false}).then(function(r){chk(r);return{id:path,contentType:t}})},
-url:function(path){return sb.storage.from("rh").createSignedUrl(path,300).then(function(r){chk(r);return r.data.signedUrl})},
+url:function(path){if(navigator.onLine===false)return Promise.reject(new Error("Sin conexión: los documentos del personal solo se pueden ver con internet."));return sb.storage.from("rh").createSignedUrl(path,300).then(function(r){chk(r);return r.data.signedUrl})},
 delete:function(path){return sb.storage.from("rh").remove([path]).then(chk)}};
-window.SALIR=function(){sb.auth.signOut().then(function(){location.reload()})};
-function loadAccess(){return sb.auth.getSession().then(function(r){var u=r.data&&r.data.session&&r.data.session.user;if(!u)throw new Error("sin sesión");
+window.SALIR=function(){var out=function(){sb.auth.signOut().then(function(){if(!pendN()){try{localStorage.removeItem("prod-acc");indexedDB.deleteDatabase("prod-offline")}catch(e){}}location.reload()},function(){location.reload()})};
+if(pendN()){if(navigator.onLine===false){sbWarn("⚠️ Hay "+pendN()+" cambio(s) sin enviar: conéctate a internet antes de cerrar sesión.",7000);return}flush().then(function(){if(pendN()){sbWarn("⚠️ Hay "+pendN()+" cambio(s) sin enviar. No cierres sesión todavía.",7000)}else out()});return}out()};
+function accCache(){try{return JSON.parse(localStorage.getItem("prod-acc")||"null")}catch(e){return null}}
+function loadAccess(){return sb.auth.getSession().then(function(r){var u=r.data&&r.data.session&&r.data.session.user,cache=accCache();
+if(!u){if(cache&&(navigator.onLine===false||FORCEOFF)){window.ACCESS=cache.access;return}throw new Error("sin sesión")}
 function get(c){return sb.from("perfiles").select(c).eq("user_id",u.id).maybeSingle()}
-return get("rol,modulos,edicion,activo,nombre,email").then(function(p){return p.error?get("rol,modulos,activo,nombre,email"):p}).then(function(p){
+return get("rol,modulos,edicion,activo,nombre,email").then(function(p){return p.error&&!isNet(p.error)?get("rol,modulos,activo,nombre,email"):p}).then(function(p){
 var leg={legacy:true,email:u.email,rol:"usuario",modulos:["prod","ins","fin","mon"],edicion:["prod","ins","fin","mon"]};
+if(p.error&&isNet(p.error)){window.ACCESS=cache&&cache.email==u.email?cache.access:{email:u.email,rol:"usuario",modulos:[],edicion:[],bloqueado:"Sin conexión y sin datos guardados de tu cuenta: conéctate a internet para entrar por primera vez."};return}
 if(p.error){window.ACCESS=leg;return}
 if(!p.data){window.ACCESS={email:u.email,rol:"usuario",modulos:[],edicion:[],bloqueado:"Tu cuenta aún no tiene un perfil de accesos. Pide al administrador que te asigne módulos."};return}
 var d=p.data;if(d.activo===false){window.ACCESS={email:u.email,rol:d.rol,modulos:[],edicion:[],bloqueado:"Tu cuenta está desactivada. Pide al administrador que la active."};return}
-window.ACCESS={email:u.email,nombre:d.nombre,rol:d.rol,modulos:d.modulos||[],edicion:d.edicion||d.modulos||[]}})})}
+window.ACCESS={email:u.email,nombre:d.nombre,rol:d.rol,modulos:d.modulos||[],edicion:d.edicion||d.modulos||[]}}).then(function(){if(window.ACCESS&&!window.ACCESS.bloqueado){try{localStorage.setItem("prod-acc",JSON.stringify({email:u.email,access:window.ACCESS,ts:Date.now()}))}catch(e){}}})})}
+function refreshAccess(){if(navigator.onLine===false||!window.ACCESS||window.ACCESS.bloqueado)return;var old=JSON.stringify(window.ACCESS);var snap=window.ACCESS;loadAccess().then(function(){if(JSON.stringify(window.ACCESS)!==old){location.reload()}},function(){window.ACCESS=snap})}
 window.claude={use:function(n){return authReady.then(function(){return n=="db"?DBx:n=="assets"?ASx:n=="downloads"?DLx:n=="perfiles"?PFx:n=="rhfiles"?RHFx:null})}};
 /* ---------- inicio de sesión ---------- */
-function enter(){G("lgov").style.display="none";var ld=document.createElement('div');ld.id='ld';ld.textContent='Cargando datos…';ld.style.cssText='position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:50;padding:8px 16px;border-radius:8px;background:#2563eb;color:#fff;font:14px system-ui,sans-serif';document.body.appendChild(ld);setTimeout(ldOff,20000);loadAccess().then(function(){resolveAuth()},function(){resolveAuth()});
-var b=document.createElement("button");b.textContent="Cerrar sesión";b.style.cssText="position:fixed;right:10px;bottom:10px;z-index:20;padding:6px 10px;border-radius:6px;border:1px solid #888;background:#fff;color:#333;font-size:12px;cursor:pointer;opacity:.85";b.onclick=function(){sb.auth.signOut().then(function(){location.reload()})};document.body.appendChild(b)}
-sb.auth.getSession().then(function(r){if(r.data&&r.data.session)enter()});
+function enter(){G("lgov").style.display="none";var ld=document.createElement('div');ld.id='ld';ld.textContent='Cargando datos…';ld.style.cssText='position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:50;padding:8px 16px;border-radius:8px;background:#2563eb;color:#fff;font:14px system-ui,sans-serif';document.body.appendChild(ld);setTimeout(ldOff,20000);loadAccess().then(function(){resolveAuth()},function(){if(!window.ACCESS)window.ACCESS={rol:"usuario",modulos:[],edicion:[],bloqueado:"No se pudo comprobar tu cuenta. Revisa tu conexión y recarga."};resolveAuth()});loadPendUrls().then(function(){flush()},function(){});sbar();
+var b=document.createElement("button");b.textContent="Cerrar sesión";b.style.cssText="position:fixed;right:10px;bottom:10px;z-index:20;padding:6px 10px;border-radius:6px;border:1px solid #888;background:#fff;color:#333;font-size:12px;cursor:pointer;opacity:.85";b.onclick=function(){window.SALIR()};document.body.appendChild(b)}
+var OFFU=accCache();
+sb.auth.getSession().then(function(r){if(r.data&&r.data.session)enter();else if(!OFFU&&navigator.onLine===false)msg("📴 Sin conexión: la primera vez necesitas internet para iniciar sesión.");else if(OFFU){if(navigator.onLine===false){enter()}else health().then(function(st){if(!st){FORCEOFF=true;enter()}})}},function(){if(OFFU){FORCEOFF=true;enter()}});
 function diag(){var h=SU.replace(/^https:\/\//,""),bad="El servidor «"+h+"» no existe o no responde. Revisa que el proyecto no esté pausado (supabase.com → tu proyecto → Restore) y que la URL de config.js sea exactamente la de Project Settings → API.";
 return Promise.race([fetch(SU+"/auth/v1/health",{headers:{apikey:SK},cache:"no-store"}).then(function(r){return r.ok?"El servidor sí responde (HTTP "+r.status+") pero el inicio de sesión no avanza. Recarga con Ctrl+F5 e intenta de nuevo; si persiste, confirma que la clave sea la anon/publishable de ESTE proyecto.":"El servidor respondió HTTP "+r.status+": revisa la URL y la clave de "+h+"."},function(){return bad}),new Promise(function(res){setTimeout(function(){res(bad)},8000)})])}
 function fail(t){msg(t);G("lgr").style.display=""}
@@ -869,7 +1169,7 @@ function solRender(){var l=document.getElementById("sollist");if(!l)return;l.inn
 return'<div class="pz"><div class="row"><b>'+esc(fd(x.c))+' · '+esc(x.pjn||"General")+(x.ur=="Urgente"?' · <span style="color:var(--er)">URGENTE</span>':"")+'</b><span class="mu">'+(x.items||[]).length+' insumo(s)'+(x.sol?" · "+esc(x.sol):"")+'</span></div><div class="mu">'+(x.items||[]).map(function(i){return esc(i.n)+(i.q!==""?" ("+esc(i.q)+" "+esc(i.u)+")":"")}).join(", ")+'</div><div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap"><a class="bl" href="'+esc(w)+'" target="_blank" rel="noopener">📲 Reenviar por WhatsApp</a><button class="g" onclick="delSol(\''+x.id+'\')">Eliminar</button></div></div>'}).join(""):'<p class="mu">Aún no has enviado solicitudes.</p>'}
 function wPjOpts(){var sel=document.getElementById("wpj");if(!sel)return;var cv=sel.value;sel.innerHTML='<option value="">General (sin proyecto)</option>'+S.pj.filter(function(q){return!q.closed}).map(function(q){return'<option value="'+esc(q.id)+'">'+esc(q.name)+'</option>'}).join("");sel.value=cv;if(sel.value!=cv)sel.value=""}
 /* planos de montaje (PDF con recuadros) */
-var PL={proj:null,cur:null,doc:null,pages:{},page:1,z:1,fit:1,sum:null,busy:false,vp:null,task:null},PDFJS="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",PDFW="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+var PLMODE=(function(){var m=/^#plano-([A-Za-z0-9]+)-([A-Za-z0-9]+)$/.exec(location.hash||"");return m?{pj:m[1],plan:m[2],done:false}:null})(),PL={proj:null,cur:null,doc:null,pages:{},page:1,z:1,fit:1,sum:null,busy:false,vp:null,task:null},PDFJS="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",PDFW="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 function planosP(){var q=S.pj.filter(function(x){return x.id==CUR})[0];return q&&q.planos?q.planos:[]}
 function planoReset(){PL={proj:CUR,cur:null,doc:null,pages:{},page:1,z:1,fit:1,sum:null,busy:false,vp:null,task:null}}
 function planoIndex(tc){var N="",map=[],sep=[],its=tc.items,pe=null;
@@ -943,15 +1243,25 @@ async function planoFocusPiece(id){if(!PL.doc)return;var p=byId(id);if(!p||!p.mp
 var c=planoRect(PL.vp,o.r),box=document.getElementById("pview");box.scrollTo({left:Math.max(0,c[0]-box.clientWidth/2),top:Math.max(0,c[1]-box.clientHeight/2),behavior:"smooth"});planoUI()}
 async function planoFocus(mk){if(!PL.doc)return;await planoAssignAll();var ps=PZ().filter(function(p){return p.mk==mk&&p.mo&&p.mp&&p.mp[PL.cur]!=null}).sort(function(a,b){return b.mo-a.mo});if(ps.length)planoFocusPiece(ps[0].id)}
 function planoPg(d){if(!PL.doc)return;var n=Math.max(1,Math.min(PL.doc.numPages,PL.page+d));if(n==PL.page)return;PL.page=n;planoShow().then(planoUI)}
-function planoZoom(f){if(!PL.doc)return;PL.z=f?Math.max(0.4,Math.min(6,PL.z*f)):1;planoShow()}
+function planoZoom(f){if(!PL.doc)return;var b=document.getElementById("pview"),cx=(b.scrollLeft+b.clientWidth/2)/Math.max(1,b.scrollWidth),cy=(b.scrollTop+b.clientHeight/2)/Math.max(1,b.scrollHeight);PL.z=f?Math.max(0.4,Math.min(6,PL.z*f)):1;planoShow().then(function(){b.scrollLeft=cx*b.scrollWidth-b.clientWidth/2;b.scrollTop=cy*b.scrollHeight-b.clientHeight/2})}
+function planoTab(id){var u=BASE+"#plano-"+CUR+"-"+id,w=window.open(u,"_blank");if(!w)setMsg("El navegador bloqueó la pestaña nueva: permite las ventanas emergentes para esta página y vuelve a pulsar el plano.",true)}
+function planoGestures(){var v=document.getElementById("pview");if(!v||v.dataset.g)return;v.dataset.g="1";v.style.touchAction="pan-x pan-y";
+v.addEventListener("wheel",function(e){if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();planoZoom(e.deltaY<0?1.15:1/1.15)},{passive:false});
+var d0=0,f=1,inner=v.firstElementChild,dist=function(t){return Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY)};
+v.addEventListener("touchstart",function(e){if(e.touches.length==2){d0=dist(e.touches);f=1}},{passive:true});
+v.addEventListener("touchmove",function(e){if(e.touches.length==2&&d0){e.preventDefault();f=Math.max(.3,Math.min(4,dist(e.touches)/d0));inner.style.transformOrigin="0 0";inner.style.transform="scale("+f+")"}},{passive:false});
+v.addEventListener("touchend",function(e){if(d0&&e.touches.length<2){var k=f;d0=0;f=1;inner.style.transform="";if(Math.abs(k-1)>0.03)planoZoom(k)}},{passive:true})}
+function planModeTick(){if(!PLMODE||PLMODE.done||!GOT.pr||!GOT.pz)return;PLMODE.done=true;var q=S.pj.filter(function(x){return x.id==PLMODE.pj})[0];
+if(!q||!can("mon")){setMsg("No se encontró el proyecto o tu cuenta no tiene acceso a Montaje.",true);return}CUR=q.id;VIEW="mon";document.body.classList.add("planmode");document.getElementById("plbt").textContent="📐 "+q.name+(q.num?" · "+q.num:"");
+layout();render(true);if(!planosP().some(function(x){return x.id==PLMODE.plan})){setMsg("Ese plano ya no existe en el proyecto.",true);return}planoOpen(PLMODE.plan)}
 function planoAuto(id){var ps=planosP();if(!ps.length||PL.busy)return;var go=function(){return planoAssignAll().then(function(){var p=byId(id);if(!p)return;var k=p.mp&&p.mp[PL.cur],occ=planoOcc(p.mk);if(occ.length>1&&(k==null||k>=occ.length))planoPick(id);else planoFocusPiece(id)})};if(PL.doc)go();else planoOpen(ps[0].id).then(go)}
 function planoUI(){var L=document.getElementById("plist2");if(!L)return;var ps=planosP();
-L.innerHTML=ps.length?ps.map(function(x){return'<span style="display:inline-flex;align-items:center;gap:2px;margin:0 6px 6px 0"><button class="'+(PL.cur==x.id?"":"g")+'" onclick="planoOpen(\''+x.id+'\')">📄 '+esc(x.name)+'</button><button class="x" onclick="planoDel(\''+x.id+'\')" title="Quitar plano">✕</button></span>'}).join(""):'<p class="mu" style="margin:0 0 8px">Aún no hay planos. Sube un PDF y, al marcar una marca como montada, se buscará en el plano y se marcará con un recuadro.</p>';
-var ph=document.getElementById("phint"),sp=PL.sel&&PL.doc?byId(PL.sel):null;
+L.innerHTML=ps.length?ps.map(function(x){return'<span style="display:inline-flex;align-items:center;gap:2px;margin:0 6px 6px 0"><button class="'+(PL.cur==x.id?"":"g")+'" onclick="'+(PLMODE?"planoOpen":"planoTab")+'(\''+x.id+'\')">📄 '+esc(x.name)+'</button><button class="x" onclick="planoDel(\''+x.id+'\')" title="Quitar plano">✕</button></span>'}).join(""):'<p class="mu" style="margin:0 0 8px">Aún no hay planos. Sube un PDF y, al marcar una marca como montada, se buscará en el plano y se marcará con un recuadro.</p>';
+planoGestures();var ph=document.getElementById("phint"),sp=PL.sel&&PL.doc?byId(PL.sel):null;
 ph.innerHTML=sp?'<div style="background:'+rgba(dcol(sp.mo||Date.now()),.15)+';border:2px solid '+dcol(sp.mo||Date.now())+';padding:8px 10px;border-radius:8px;margin:6px 0">📍 '+(sp.mp&&sp.mp[PL.cur]!=null?"Mover <b>"+esc(sp.mk)+" "+sp.n+"/"+sp.t+"</b>: pulsa un lugar libre (recuadro punteado) del plano.":"Elige en el plano dónde se montó <b>"+esc(sp.mk)+" "+sp.n+"/"+sp.t+"</b>: pulsa uno de los recuadros punteados.")+' <button class="g" onclick="PL.sel=null;planoDraw();planoUI()">Cancelar</button></div>':"";
 var c=document.getElementById("pctl"),v=document.getElementById("pview"),mk=document.getElementById("pmarks");v.classList.toggle("hide",!PL.doc);c.classList.toggle("hide",!PL.doc);
 if(PL.busy){mk.innerHTML='<p class="mu">Abriendo plano…</p>';return}
-if(!PL.doc){mk.innerHTML=ps.length?'<p class="mu">Pulsa el nombre de un plano para abrirlo.</p>':"";return}
+if(!PL.doc){mk.innerHTML=ps.length?'<p class="mu">Pulsa el nombre de un plano para abrirlo en una pestaña nueva (zoom libre).</p>':"";return}
 c.innerHTML='<button class="g" onclick="planoPg(-1)">◀</button> <span class="mu">Página '+PL.page+' de '+PL.doc.numPages+'</span> <button class="g" onclick="planoPg(1)">▶</button> <span style="margin-left:10px"></span><button class="g" onclick="planoZoom(0.8)">−</button> <button class="g" onclick="planoZoom(0)">Ajustar</button> <button class="g" onclick="planoZoom(1.25)">＋</button>';
 var S_=PL.sum;if(!S_){mk.innerHTML='<p class="mu">Buscando marcas en el plano…</p>';return}
 if(!S_.txt){mk.innerHTML='<p style="color:var(--er)">Este PDF no tiene texto que se pueda buscar (parece una imagen escaneada o el texto está convertido a líneas). No se pueden marcar las marcas automáticamente.</p>';return}
@@ -1341,7 +1651,7 @@ e.innerHTML='<h2>📲 Instalar como app</h2>'+(DP?'<p class="mu" style="margin-t
 function instGo(){if(!DP)return;DP.prompt();DP.userChoice.then(function(){DP=null;instRender()},function(){DP=null;instRender()})}
 window.addEventListener("beforeinstallprompt",function(e){e.preventDefault();DP=e;instRender()});
 window.addEventListener("appinstalled",function(){DP=null;instRender()});
-if("serviceWorker" in navigator)window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").catch(function(){})});
+if("serviceWorker" in navigator){var hadC=!!navigator.serviceWorker.controller;navigator.serviceWorker.addEventListener("controllerchange",function(){if(!hadC){hadC=true;return}if(document.getElementById("updbar"))return;var u=document.createElement("div");u.id="updbar";u.style.cssText="position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:96;background:#16a34a;color:#fff;padding:8px 14px;border-radius:8px;font:14px system-ui,sans-serif;display:flex;gap:10px;align-items:center";u.innerHTML="🔄 Hay una versión nueva de la app <button style=\"padding:4px 10px;border:0;border-radius:5px;cursor:pointer\">Actualizar</button>";u.querySelector("button").onclick=function(){location.reload()};document.body.appendChild(u)});window.addEventListener("load",function(){navigator.serviceWorker.register("./sw.js").then(function(reg){setInterval(function(){try{reg.update()}catch(e){}},1800000)}).catch(function(){})})}
 /* pdf */
 function grp(ps){var g=[],ix={};ps.forEach(function(p){var k=p.mk+"|"+(p.el||"")+"|"+p.lg;if(ix[k]==null){ix[k]=g.length;g.push({mk:p.mk,el:p.el||"-",lg:p.lg,ps:[],k:0})}var x=g[ix[k]];x.ps.push(p);x.k+=p.kg});
 g.forEach(function(x){x.cs=x.ps.map(function(p){return p.n+"/"+p.t}).join(", ")});return g}
@@ -1423,7 +1733,7 @@ prev.innerHTML=tbl(av_.filter(function(p){return SEL.indexOf(p.id)>-1}));
 sum.textContent=SEL.length+" piezas seleccionadas · "+n2(kgS)+" kg";
 hist.innerHTML=EM().slice().reverse().map(function(x){var ps=S.pz.filter(function(p){return p.em==x.id}),k=0;ps.forEach(function(p){k+=p.kg});
 return'<div class="pz"><div class="row"><b>'+esc((x.rem?x.rem+" · ":"")+x.ref)+'</b><span class="mu">'+esc(x.fe)+(x.hr?" "+esc(x.hr):"")+' · '+ps.length+' piezas · '+n2(k)+' kg</span></div>'+tbl(ps)+(x.nota?'<div style="margin-top:6px;color:#d97706"><b>'+esc(x.nota)+'</b></div>':"")+'<div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap"><button onclick="pdfEm(\''+x.id+'\')">⬇ Descargar PDF</button><button class="g" onclick="delEm(\''+x.id+'\')">Deshacer</button></div></div>'}).join("")||'<p class="mu">Aún no hay embarques.</p>';
-gen();genFin();mtRender();mpBal();fnRender();insRender();almRender();solRender();wPjOpts();finChart();pinfoRender();remPrev();monRender();rhRender();cons();fic();roApply();chatTick()}
+gen();genFin();mtRender();mpBal();fnRender();insRender();almRender();solRender();wPjOpts();finChart();pinfoRender();remPrev();monRender();rhRender();cons();fic();roApply();chatTick();planModeTick()}
 var avail_=document.getElementById("avail");
 function importLoc(){var pm={},em={},a=[],c=Date.now();LOC.pz.forEach(function(p){pm[p.id]=nid()});(LOC.em||[]).forEach(function(x){em[x.id]=nid()});
 LOC.pz.forEach(function(p,i){a.push(DB.doc("pz/"+pm[p.id]).set({pj:CUR,mk:p.mk,el:p.el||"—",n:p.n,t:p.t,ar:p.ar,lg:p.lg,kg:p.kg,f:p.f,pr:p.pr,em:p.em?(em[p.em]||null):null,fs:[],c:c+i}))});
