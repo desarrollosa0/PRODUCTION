@@ -60,6 +60,10 @@ button.g{background:transparent;color:var(--mu);border:1px solid var(--bd)}
 .cb.er{border-left:4px solid #dc2626}.cb.wr{border-left:4px solid #d97706}.cb.ok{border-left:4px solid var(--ok)}
 .ro-hide{display:none !important}
 #plbar{display:none !important}
+#plmark{display:none;margin-top:12px;border-top:1px solid var(--bd);padding-top:8px}
+body.planmode #plmark{display:block}
+#plsplash{display:none;position:fixed;inset:0;z-index:69;align-items:center;justify-content:center;background:var(--bg);color:var(--tx);font-size:20px}
+body.plmode0 #plsplash{display:flex}
 body.planmode #plbar{display:flex !important}
 body.planmode #pcard{position:fixed;inset:0;z-index:70;margin:0;border-radius:0;overflow:auto;display:flex;flex-direction:column;padding:10px 12px}
 body.planmode #pview{flex:1;min-height:50vh;max-height:none !important}
@@ -299,10 +303,11 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid 
 <div id="dvctl" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end"><label>Motivo de la devolución<input id="dvmot" placeholder="Ej. Corregir barrenos"></label><label style="flex-direction:row;align-items:center;gap:8px;color:var(--tx)"><input type="checkbox" id="dvrst" checked>Reiniciar procesos (vuelven a Armado)</label><button id="dvbtn" onclick="dvDo()">↩ Devolver al taller</button></div>
 <div id="dvlist" style="margin-top:8px"></div></div>
 <div id="mlist"></div></div>
-<div class="card" id="pcard"><div id="plbar" class="row" style="margin-bottom:8px"><b id="plbt">📐 Plano</b><button class="g" onclick="window.close()">✕ Cerrar pestaña</button></div><div class="top"><h2 style="margin:0">📐 Plano de montaje (PDF)</h2><label style="color:var(--tx)">Subir plano PDF<input type="file" accept="application/pdf,.pdf" onchange="planoSubir(this)"></label></div>
+<div class="card" id="pcard"><div id="plbar" class="row" style="margin-bottom:8px"><b id="plbt">📐 Plano</b><button class="g" onclick="window.close()">✕ Cerrar pestaña</button></div><div id="plst" style="margin:0 0 6px;font-size:14px"></div><div class="top"><h2 style="margin:0">📐 Plano de montaje (PDF)</h2><label style="color:var(--tx)">Subir plano PDF<input type="file" accept="application/pdf,.pdf" onchange="planoSubir(this)"></label></div>
 <div id="plist2"></div><div id="pctl" class="hide" style="margin:6px 0"></div><div id="phint"></div>
 <div id="pview" class="hide" style="overflow:auto;max-height:72vh;border:1px solid var(--bd);border-radius:8px;background:#e5e7eb"><div style="position:relative;display:inline-block"><canvas id="pcv" style="display:block"></canvas><canvas id="pov" onclick="planoClick(event)" style="position:absolute;left:0;top:0;cursor:pointer"></canvas></div></div>
-<div id="pmarks"></div></div>
+<div id="pmarks"></div>
+<div id="plmark"><b>➕ Marcar piezas montadas</b><p class="mu" style="margin:4px 0 8px">Busca la pieza embarcada y pulsa «Montada»: se marca con la fecha de hoy y se ubica en el plano (si la marca aparece varias veces, eliges el lugar con un clic).</p><input id="plq" placeholder="Buscar marca, elemento o salida" oninput="planoMarkUI()" style="max-width:420px"><div id="plml" style="margin-top:6px"></div></div></div>
 </div>
 </section>
 </div>
@@ -310,6 +315,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid 
 
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<div id="plsplash">📐 Cargando el plano…</div>
 <button id="chatb" class="hide" onclick="chatToggle()" title="Alertas">💬<span id="chatn" class="hide"></span></button>
 <div id="chat" class="hide"><div class="cbh"><b>💬 Alertas</b><button class="g" onclick="chatToggle()">✕</button></div><div class="cbm" id="chatm"></div><div class="cbf"><button class="g" onclick="chatBuild()">Actualizar</button><button class="g" id="chatrep" onclick="almReporte()">📲 Reporte de stock por WhatsApp</button></div></div>
 <script src="config.js"></script>
@@ -932,7 +938,9 @@ function solRender(){var l=document.getElementById("sollist");if(!l)return;l.inn
 return'<div class="pz"><div class="row"><b>'+esc(fd(x.c))+' · '+esc(x.pjn||"General")+(x.ur=="Urgente"?' · <span style="color:var(--er)">URGENTE</span>':"")+'</b><span class="mu">'+(x.items||[]).length+' insumo(s)'+(x.sol?" · "+esc(x.sol):"")+'</span></div><div class="mu">'+(x.items||[]).map(function(i){return esc(i.n)+(i.q!==""?" ("+esc(i.q)+" "+esc(i.u)+")":"")}).join(", ")+'</div><div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap"><a class="bl" href="'+esc(w)+'" target="_blank" rel="noopener">📲 Reenviar por WhatsApp</a><button class="g" onclick="delSol(\''+x.id+'\')">Eliminar</button></div></div>'}).join(""):'<p class="mu">Aún no has enviado solicitudes.</p>'}
 function wPjOpts(){var sel=document.getElementById("wpj");if(!sel)return;var cv=sel.value;sel.innerHTML='<option value="">General (sin proyecto)</option>'+S.pj.filter(function(q){return!q.closed}).map(function(q){return'<option value="'+esc(q.id)+'">'+esc(q.name)+'</option>'}).join("");sel.value=cv;if(sel.value!=cv)sel.value=""}
 /* planos de montaje (PDF con recuadros) */
-var PLMODE=(function(){var m=/^#plano-([A-Za-z0-9]+)-([A-Za-z0-9]+)$/.exec(location.hash||"");return m?{pj:m[1],plan:m[2],done:false}:null})(),PL={proj:null,cur:null,doc:null,pages:{},page:1,z:1,fit:1,sum:null,busy:false,vp:null,task:null},PDFJS="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",PDFW="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+function hx(t){var u=unescape(encodeURIComponent(String(t))),o="";for(var i=0;i<u.length;i++)o+=("0"+u.charCodeAt(i).toString(16)).slice(-2);return o}
+function unhx(h){var u="";for(var i=0;i<h.length;i+=2)u+=String.fromCharCode(parseInt(h.substr(i,2),16));try{return decodeURIComponent(escape(u))}catch(e){return u}}
+var PLMODE=(function(){var m=/^#plano-([0-9a-f]+)-([0-9a-f]+)$/.exec(location.hash||"");return m?{pj:unhx(m[1]),plan:unhx(m[2]),done:false}:null})(),PL={proj:null,cur:null,doc:null,pages:{},page:1,z:1,fit:1,sum:null,busy:false,vp:null,task:null},PDFJS="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",PDFW="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 function planosP(){var q=S.pj.filter(function(x){return x.id==CUR})[0];return q&&q.planos?q.planos:[]}
 function planoReset(){PL={proj:CUR,cur:null,doc:null,pages:{},page:1,z:1,fit:1,sum:null,busy:false,vp:null,task:null}}
 function planoIndex(tc){var N="",map=[],sep=[],its=tc.items,pe=null;
@@ -1007,16 +1015,23 @@ var c=planoRect(PL.vp,o.r),box=document.getElementById("pview");box.scrollTo({le
 async function planoFocus(mk){if(!PL.doc)return;await planoAssignAll();var ps=PZ().filter(function(p){return p.mk==mk&&p.mo&&p.mp&&p.mp[PL.cur]!=null}).sort(function(a,b){return b.mo-a.mo});if(ps.length)planoFocusPiece(ps[0].id)}
 function planoPg(d){if(!PL.doc)return;var n=Math.max(1,Math.min(PL.doc.numPages,PL.page+d));if(n==PL.page)return;PL.page=n;planoShow().then(planoUI)}
 function planoZoom(f){if(!PL.doc)return;var b=document.getElementById("pview"),cx=(b.scrollLeft+b.clientWidth/2)/Math.max(1,b.scrollWidth),cy=(b.scrollTop+b.clientHeight/2)/Math.max(1,b.scrollHeight);PL.z=f?Math.max(0.4,Math.min(6,PL.z*f)):1;planoShow().then(function(){b.scrollLeft=cx*b.scrollWidth-b.clientWidth/2;b.scrollTop=cy*b.scrollHeight-b.clientHeight/2})}
-function planoTab(id){var u=BASE+"#plano-"+CUR+"-"+id,w=window.open(u,"_blank");if(!w)setMsg("El navegador bloqueó la pestaña nueva: permite las ventanas emergentes para esta página y vuelve a pulsar el plano.",true)}
+function planoTab(id){var u=BASE+"#plano-"+hx(CUR)+"-"+hx(id),w=window.open(u,"_blank");if(!w)setMsg("El navegador bloqueó la pestaña nueva: permite las ventanas emergentes para esta página y vuelve a pulsar el plano.",true)}
 function planoGestures(){var v=document.getElementById("pview");if(!v||v.dataset.g)return;v.dataset.g="1";v.style.touchAction="pan-x pan-y";
 v.addEventListener("wheel",function(e){if(!e.ctrlKey&&!e.metaKey)return;e.preventDefault();planoZoom(e.deltaY<0?1.15:1/1.15)},{passive:false});
 var d0=0,f=1,inner=v.firstElementChild,dist=function(t){return Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY)};
 v.addEventListener("touchstart",function(e){if(e.touches.length==2){d0=dist(e.touches);f=1}},{passive:true});
 v.addEventListener("touchmove",function(e){if(e.touches.length==2&&d0){e.preventDefault();f=Math.max(.3,Math.min(4,dist(e.touches)/d0));inner.style.transformOrigin="0 0";inner.style.transform="scale("+f+")"}},{passive:false});
 v.addEventListener("touchend",function(e){if(d0&&e.touches.length<2){var k=f;d0=0;f=1;inner.style.transform="";if(Math.abs(k-1)>0.03)planoZoom(k)}},{passive:true})}
-function planModeTick(){if(!PLMODE||PLMODE.done||!GOT.pr||!GOT.pz)return;PLMODE.done=true;var q=S.pj.filter(function(x){return x.id==PLMODE.pj})[0];
+if(PLMODE)document.body.classList.add("plmode0");
+(function(){var o=setMsg;setMsg=function(t,b){o(t,b);if(PLMODE){var e=document.getElementById("plst");if(e){e.textContent=t||"";e.style.color=b?"var(--er)":"var(--ok)"}}}})();
+function remOf(p){var e=S.em.filter(function(x){return x.id==p.em})[0];return e&&e.rem?e.rem:""}
+function planoMarkUI(){var el=document.getElementById("plml");if(!el||!PLMODE)return;var q=(document.getElementById("plq").value||"").trim().toLowerCase(),
+A=PZ().filter(function(p){return p.em&&!p.mo&&(!q||(p.mk+" "+(p.el||"")+" "+remOf(p)).toLowerCase().indexOf(q)>-1)}).sort(function(a,b){return String(a.mk).localeCompare(String(b.mk))||a.n-b.n}),L=A.slice(0,60);
+el.innerHTML=L.length?L.map(function(p){return'<div class="row" style="padding:5px 0;border-top:1px solid var(--bd)"><span>'+nm(p)+' · '+esc(p.el||"")+' · '+n2(p.kg)+' kg'+(remOf(p)?' · '+esc(remOf(p)):"")+'</span><button onclick="planoMark(\''+p.id+'\')">✓ Montada</button></div>'}).join("")+(A.length>60?'<div class="mu" style="margin-top:6px">Hay '+(A.length-60)+' más: escribe en el buscador para afinar.</div>':""):'<p class="mu">No hay piezas embarcadas por marcar'+(q?" con esa búsqueda":"")+'.</p>'}
+function planoMark(id){tgm(id)}
+function planModeTick(){if(!PLMODE||PLMODE.done||!GOT.pr||!GOT.pz)return;PLMODE.done=true;document.body.classList.remove("plmode0");var q=S.pj.filter(function(x){return x.id==PLMODE.pj})[0];
 if(!q||!can("mon")){setMsg("No se encontró el proyecto o tu cuenta no tiene acceso a Montaje.",true);return}CUR=q.id;VIEW="mon";document.body.classList.add("planmode");document.getElementById("plbt").textContent="📐 "+q.name+(q.num?" · "+q.num:"");
-layout();render(true);if(!planosP().some(function(x){return x.id==PLMODE.plan})){setMsg("Ese plano ya no existe en el proyecto.",true);return}planoOpen(PLMODE.plan)}
+layout();render(true);if(!planosP().some(function(x){return x.id==PLMODE.plan})){setMsg("Ese plano ya no existe en el proyecto.",true);return}setMsg("Abriendo el plano…",false);planoOpen(PLMODE.plan).then(function(){if(PL.doc)setMsg("",false)})}
 function planoAuto(id){var ps=planosP();if(!ps.length||PL.busy)return;var go=function(){return planoAssignAll().then(function(){var p=byId(id);if(!p)return;var k=p.mp&&p.mp[PL.cur],occ=planoOcc(p.mk);if(occ.length>1&&(k==null||k>=occ.length))planoPick(id);else planoFocusPiece(id)})};if(PL.doc)go();else planoOpen(ps[0].id).then(go)}
 function planoUI(){var L=document.getElementById("plist2");if(!L)return;var ps=planosP();
 L.innerHTML=ps.length?ps.map(function(x){return'<span style="display:inline-flex;align-items:center;gap:2px;margin:0 6px 6px 0"><button class="'+(PL.cur==x.id?"":"g")+'" onclick="'+(PLMODE?"planoOpen":"planoTab")+'(\''+x.id+'\')">📄 '+esc(x.name)+'</button><button class="x" onclick="planoDel(\''+x.id+'\')" title="Quitar plano">✕</button></span>'}).join(""):'<p class="mu" style="margin:0 0 8px">Aún no hay planos. Sube un PDF y, al marcar una marca como montada, se buscará en el plano y se marcará con un recuadro.</p>';
@@ -1204,7 +1219,7 @@ var R=[["prod",["#mpup","#mpprev",'#mpbal button[onclick^="mpDel"]',"#cnp","#cim
 ["rh",['#rhbody form','#rhbody button[onclick^="rhNuevo"]','#rhbody button[onclick^="rhEdit"]','#rhbody button[onclick^="rhBaja"]','#rhbody button[onclick^="rhSetDia"]','#rhbody button[onclick^="rhTodos"]','#rhbody button[onclick^="rhDelMov"]','#rhbody button[onclick^="rhDelFile"]'],['#rhbody select[onchange^="rhEstado"]']]];
 R.forEach(function(r){var e=canE(r[0]);r[1].forEach(function(sel){[].forEach.call(document.querySelectorAll(sel),function(el){el.classList.toggle("ro-hide",!e)})});if(!e)r[2].forEach(function(sel){[].forEach.call(document.querySelectorAll(sel),function(el){el.disabled=true})})});
 if(!canE("rh"))[].forEach.call(document.querySelectorAll("#rhbody input[type=file]"),function(el){el.parentNode.classList.add("ro-hide")})}
-function guardInstall(){var G={prod:["mpRead","mpApply","mpAdd","mpDel","addPz","tg","delPz","edAr","svAr","imRead","imGo","addEm","delEm","addMt","edMt","delMt","upAll","delF","cerrarProyecto","delPj","savePj","addPj","pfApply","setEtapa"],mon:["tgm","monAll","planoSubir","planoDel","planoPick","monLock","dvDo","dvTog"],fin:["savePrecios","addFn","edFn","openFn"],ins:["addIns","edIns","delSol","wSend","wSaveNum","almSaveItem","almEd","almDel","almMov","almMovDel"],rh:["rhNuevo","rhEdit","rhGuardar","rhBaja","rhSubir","rhDelFile","rhSetDia","rhTodos","rhGuardarMov","rhEstado","rhDelMov"]};
+function guardInstall(){var G={prod:["mpRead","mpApply","mpAdd","mpDel","addPz","tg","delPz","edAr","svAr","imRead","imGo","addEm","delEm","addMt","edMt","delMt","upAll","delF","cerrarProyecto","delPj","savePj","addPj","pfApply","setEtapa"],mon:["planoMark","tgm","monAll","planoSubir","planoDel","planoPick","monLock","dvDo","dvTog"],fin:["savePrecios","addFn","edFn","openFn"],ins:["addIns","edIns","delSol","wSend","wSaveNum","almSaveItem","almEd","almDel","almMov","almMovDel"],rh:["rhNuevo","rhEdit","rhGuardar","rhBaja","rhSubir","rhDelFile","rhSetDia","rhTodos","rhGuardarMov","rhEstado","rhDelMov"]};
 Object.keys(G).forEach(function(m){G[m].forEach(function(n){var f=window[n];if(typeof f!="function")return;window[n]=function(){if(!ed(m)){var a=arguments[0];if(a&&a.preventDefault)a.preventDefault();return}return f.apply(this,arguments)}})});
 var dF=window.delFn;window.delFn=function(id){var x=S.fn.filter(function(y){return y.id==id})[0];if(!ed(x&&x.tipo=="insumo"?"ins":"fin"))return;return dF.apply(this,arguments)};
 ["planoUI","rhRender","cons"].forEach(function(n){var f=window[n];window[n]=function(){var r=f.apply(this,arguments);roApply();return r}})}
@@ -1352,7 +1367,7 @@ document.getElementById("mkpis").innerHTML=[[E.length+" de "+P.length,"Piezas em
 var m=E.filter(function(p){return f=="p"?!p.mo:f=="m"?!!p.mo:f=="b"?!!p.bl:f=="r"?(p.mo&&hasMp(p)&&!p.bl):true}).sort(function(a,b){return String(a.mk).localeCompare(String(b.mk))||a.n-b.n});
 l.innerHTML=m.length?'<div style="overflow-x:auto"><table><thead><tr><th>Pieza</th><th>Elemento</th><th>Kg</th><th>Embarque</th><th>Montada</th><th>Fecha de montaje</th><th>En plano</th><th>Estado</th><th>Devolver</th></tr></thead><tbody>'+m.map(function(p){var x=S.em.filter(function(e){return e.id==p.em})[0],est=p.bl?'<span style="color:var(--ok)">🔒 Bloqueada</span>':!p.mo?'<span class="mu">Paso 1: marcar montada</span>':!hasMp(p)?'<span style="color:#d97706">Paso 2: ubicar en plano</span>':'<span style="color:var(--ac)">Lista para bloquear</span>';
 return'<tr><td>'+nm(p)+'</td><td>'+esc(p.el||"-")+'</td><td>'+n2(p.kg)+'</td><td>'+esc(x?(x.rem?x.rem+" · ":"")+(x.ref||"-"):"-")+'</td><td><input type="checkbox" '+(p.mo?"checked ":"")+(p.bl?"disabled ":"")+'onchange="tgm(\''+p.id+'\')"></td><td style="white-space:nowrap">'+(p.mo?'<span style="color:'+dcol(p.mo)+'">●</span> '+dlab(p.mo)+'/'+new Date(p.mo).getFullYear():"-")+'</td><td>'+(hasMp(p)?"✓":"—")+'</td><td>'+est+'</td><td><input type="checkbox" '+(DSEL[p.id]?"checked ":"")+'onchange="dvTog(\''+p.id+'\',this.checked)"></td></tr>'}).join("")+'</tbody></table></div>':'<p class="mu">'+(E.length?"No hay piezas con ese filtro.":"Aún no hay piezas embarcadas en este proyecto. Al embarcarlas aparecerán aquí para marcar su montaje.")+'</p>';
-monLockUI();dvListRender();dvCount();planoRefresh()}
+monLockUI();dvListRender();dvCount();planoRefresh();planoMarkUI()}
 
 /* ===== Almacén (stock, entradas y salidas por proyecto) y chat de alertas ===== */
 S.alm=[];S.almm=[];var ALE=null,GOTA=false,ALSIG="",CHATDONE=false;
